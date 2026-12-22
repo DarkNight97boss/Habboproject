@@ -19,7 +19,7 @@
         "hono": "^4.13.11",
         "isomorphic-dompurify": "^4.2.0",
         "jose": "^6.2.12",
-        "mysql2": "^3.24.4",
+        "mysql2": "^3.25.0",
         "otplib": "^13.5.0",
         "pino": "^10.3.1",
         "pino-pretty": "^13.0.0",

@@ -17,7 +17,7 @@
         "typecheck": "yarn workspaces run typecheck"
     },
     "devDependencies": {
-        "concurrently": "^9.1.0",
+        "concurrently": "^10.0.6",
         "typescript": "^5.7.0"
     },
     "packageManager": "yarn@1.22.22",
@@ -26,7 +26,7 @@
         "undici": "^8.12.3",
         "fast-copy": "^4.3.1",
         "source-map-js": "^1.2.2",
-        "dompurify": "^3.4.17"
+        "dompurify": "^3.5.0"
     },
     "engines": {
         "node": ">=22.0.0"

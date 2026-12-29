@@ -12,8 +12,14 @@ public class GuildForumCommentsComposer extends MessageComposer {
     private final int threadId;
     private final int index;
     private final Collection<ForumThreadComment> guildForumCommentList;
+    private final boolean showHidden;
 
     public GuildForumCommentsComposer(int guildId, int threadId, int index, Collection<ForumThreadComment> guildForumCommentList) {
+        this(guildId, threadId, index, guildForumCommentList, false);
+    }
+
+    public GuildForumCommentsComposer(int guildId, int threadId, int index, Collection<ForumThreadComment> guildForumCommentList, boolean showHidden) {
+        this.showHidden = showHidden;
         this.guildId = guildId;
         this.threadId = threadId;
         this.index = index;
@@ -30,7 +36,7 @@ public class GuildForumCommentsComposer extends MessageComposer {
         this.response.appendInt(this.guildForumCommentList.size());
 
         for (ForumThreadComment comment : this.guildForumCommentList) {
-            comment.serialize(this.response);
+            comment.serialize(this.response, this.showHidden);
         }
         return this.response;
     }

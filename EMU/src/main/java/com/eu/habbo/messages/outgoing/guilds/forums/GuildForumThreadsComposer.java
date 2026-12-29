@@ -15,8 +15,14 @@ import java.util.Iterator;
 public class GuildForumThreadsComposer extends MessageComposer {
     public final Guild guild;
     public final int index;
+    private final boolean showHidden;
 
     public GuildForumThreadsComposer(Guild guild, int index) {
+        this(guild, index, false);
+    }
+
+    public GuildForumThreadsComposer(Guild guild, int index, boolean showHidden) {
+        this.showHidden = showHidden;
         this.guild = guild;
         this.index = index;
     }
@@ -53,7 +59,7 @@ public class GuildForumThreadsComposer extends MessageComposer {
             if (!it.hasNext())
                 break;
 
-            it.next().serialize(this.response);
+            it.next().serialize(this.response, this.showHidden);
         }
 
         return this.response;

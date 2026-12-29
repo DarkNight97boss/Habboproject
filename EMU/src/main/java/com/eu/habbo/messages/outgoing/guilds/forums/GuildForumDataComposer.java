@@ -2,11 +2,10 @@ package com.eu.habbo.messages.outgoing.guilds.forums;
 
 import com.eu.habbo.Emulator;
 import com.eu.habbo.habbohotel.guilds.Guild;
-import com.eu.habbo.habbohotel.guilds.GuildMember;
-import com.eu.habbo.habbohotel.guilds.GuildRank;
+import com.eu.habbo.habbohotel.guilds.SettingsState;
+import com.eu.habbo.habbohotel.guilds.forums.ForumAccess;
 import com.eu.habbo.habbohotel.guilds.forums.ForumThread;
 import com.eu.habbo.habbohotel.guilds.forums.ForumThreadComment;
-import com.eu.habbo.habbohotel.permissions.Permission;
 import com.eu.habbo.habbohotel.users.Habbo;
 import com.eu.habbo.messages.ServerMessage;
 import com.eu.habbo.messages.outgoing.MessageComposer;
@@ -106,42 +105,12 @@ public class GuildForumDataComposer extends MessageComposer {
             this.response.init(Outgoing.GuildForumDataComposer);
             serializeForumData(this.response, guild, habbo);
 
-            GuildMember member = Emulator.getGameEnvironment().getGuildManager().getGuildMember(guild, habbo);
-            boolean isAdmin = member != null && (member.getRank().type < GuildRank.MEMBER.type || guild.getOwnerId() == this.habbo.getHabboInfo().getId());
-            boolean isStaff = this.habbo.hasPermission(Permission.ACC_MODTOOL_TICKET_Q);
+            ForumAccess access = ForumAccess.of(guild, this.habbo);
 
-            String errorRead = "";
-            String errorPost = "";
-            String errorStartThread = "";
-            String errorModerate = "";
-
-            if (guild.canReadForum().state == 1 && member == null && !isStaff) {
-                errorRead = "not_member";
-            } else if (guild.canReadForum().state == 2 && !isAdmin && !isStaff) {
-                errorRead = "not_admin";
-            }
-
-            if (guild.canPostMessages().state == 1 && member == null && !isStaff) {
-                errorPost = "not_member";
-            } else if (guild.canPostMessages().state == 2 && !isAdmin && !isStaff) {
-                errorPost = "not_admin";
-            } else if (guild.canPostMessages().state == 3 && guild.getOwnerId() != this.habbo.getHabboInfo().getId() && !isStaff) {
-                errorPost = "not_owner";
-            }
-
-            if (guild.canPostThreads().state == 1 && member == null && !isStaff) {
-                errorStartThread = "not_member";
-            } else if (guild.canPostThreads().state == 2 && !isAdmin && !isStaff) {
-                errorStartThread = "not_admin";
-            } else if (guild.canPostThreads().state == 3 && guild.getOwnerId() != this.habbo.getHabboInfo().getId() && !isStaff) {
-                errorStartThread = "not_owner";
-            }
-
-            if (guild.canModForum().state == 3 && guild.getOwnerId() != this.habbo.getHabboInfo().getId() && !isStaff) {
-                errorModerate = "not_owner";
-            } else if (!isAdmin && !isStaff) {
-                errorModerate = "not_admin";
-            }
+            String errorRead = access.read ? "" : denied(guild.canReadForum());
+            String errorPost = access.postMessages ? "" : denied(guild.canPostMessages());
+            String errorStartThread = access.postThreads ? "" : denied(guild.canPostThreads());
+            String errorModerate = access.moderate ? "" : (guild.canModForum() == SettingsState.OWNER ? "not_owner" : "not_admin");
 
             this.response.appendInt(guild.canReadForum().state);
             this.response.appendInt(guild.canPostMessages().state);
@@ -153,18 +122,26 @@ public class GuildForumDataComposer extends MessageComposer {
             this.response.appendString(errorModerate);
             this.response.appendString(""); //citizen
             this.response.appendBoolean(guild.getOwnerId() == this.habbo.getHabboInfo().getId()); //Forum Settings
-            if (guild.canModForum().state == 3) {
-                this.response.appendBoolean(guild.getOwnerId() == this.habbo.getHabboInfo().getId() || isStaff);
-            }
-            else {
-                this.response.appendBoolean(guild.getOwnerId() == this.habbo.getHabboInfo().getId() || isStaff || isAdmin); //Can Mod (staff)
-            }
+            this.response.appendBoolean(access.moderate); //Can Mod (staff)
         } catch (Exception e) {
             e.printStackTrace();
             return new ConnectionErrorComposer(500).compose();
         }
 
         return this.response;
+    }
+
+    /** Motivo del rifiuto come lo conosce il client. */
+    private static String denied(SettingsState required) {
+        switch (required) {
+            case ADMINS:
+                return "not_admin";
+            case OWNER:
+                return "not_owner";
+            default:
+                // Anche "tutti": succede quando a mancare è il diritto di lettura.
+                return "not_member";
+        }
     }
 
     public Guild getGuild() {

@@ -1,5 +1,7 @@
 package com.eu.habbo.messages.incoming.crafting;
 
+import java.util.List;
+import java.util.ArrayList;
 import com.eu.habbo.Emulator;
 import com.eu.habbo.habbohotel.achievements.AchievementManager;
 import com.eu.habbo.habbohotel.crafting.CraftingAltar;
@@ -71,6 +73,21 @@ public class CraftingCraftSecretEvent extends MessageHandler {
                         return;
                     }
 
+                    // Presa atomica di tutti gli ingredienti prima di creare il premio; se ne manca
+                    // uno (scambiato o piazzato nel frattempo) gli altri tornano in inventario.
+                    List<HabboItem> claimed = new ArrayList<>();
+                    for (HabboItem ingredient : habboItems) {
+                        HabboItem taken = this.client.getHabbo().getInventory().getItemsComponent().getAndClaim(ingredient.getId());
+                        if (taken == null) {
+                            for (HabboItem back : claimed) {
+                                this.client.getHabbo().getInventory().getItemsComponent().addItem(back);
+                            }
+                            this.client.sendResponse(new CraftingResultComposer(null));
+                            return;
+                        }
+                        claimed.add(taken);
+                    }
+
                     HabboItem rewardItem = Emulator.getGameEnvironment().getItemManager().createItem(this.client.getHabbo().getHabboInfo().getId(), recipe.getReward(), 0, 0, "");
 
                     if (rewardItem != null) {
@@ -90,13 +107,16 @@ public class CraftingCraftSecretEvent extends MessageHandler {
                         this.client.getHabbo().getInventory().getItemsComponent().addItem(rewardItem);
                         this.client.sendResponse(new AddHabboItemComposer(rewardItem));
                         for (HabboItem item : habboItems) {
-                            this.client.getHabbo().getInventory().getItemsComponent().removeHabboItem(item);
                             this.client.sendResponse(new RemoveHabboItemComposer(item.getGiftAdjustedId()));
                             Emulator.getThreading().run(new QueryDeleteHabboItem(item.getId()));
                         }
                         this.client.sendResponse(new InventoryRefreshComposer());
 
                         return;
+                    }
+
+                    for (HabboItem back : claimed) {
+                        this.client.getHabbo().getInventory().getItemsComponent().addItem(back);
                     }
                 }
             }

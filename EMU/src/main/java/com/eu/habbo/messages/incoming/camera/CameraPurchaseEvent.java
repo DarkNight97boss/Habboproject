@@ -45,6 +45,12 @@ public class CameraPurchaseEvent extends MessageHandler {
             return;
         }
 
+        com.eu.habbo.habbohotel.users.CurrencyCharge charge = me.charge(CameraPurchaseEvent.CAMERA_PURCHASE_CREDITS, CameraPurchaseEvent.CAMERA_PURCHASE_POINTS_TYPE, CameraPurchaseEvent.CAMERA_PURCHASE_POINTS);
+        if (charge == null) {
+            this.client.sendResponse(new NotEnoughPointsTypeComposer(true, false, 0));
+            return;
+        }
+
         HabboItem photoItem = Emulator.getGameEnvironment().getItemManager().createItem(this.client.getHabbo().getHabboInfo().getId(), Emulator.getGameEnvironment().getItemManager().getItem(Emulator.getConfig().getInt("camera.item_id")), 0, 0, this.client.getHabbo().getHabboInfo().getPhotoJSON());
 
         if (photoItem != null) {
@@ -57,10 +63,9 @@ public class CameraPurchaseEvent extends MessageHandler {
             this.client.sendResponse(new AddHabboItemComposer(photoItem));
             this.client.sendResponse(new InventoryRefreshComposer());
 
-            this.client.getHabbo().giveCredits(-CameraPurchaseEvent.CAMERA_PURCHASE_CREDITS);
-            this.client.getHabbo().givePoints(CameraPurchaseEvent.CAMERA_PURCHASE_POINTS_TYPE, -CameraPurchaseEvent.CAMERA_PURCHASE_POINTS);
-
             AchievementManager.progressAchievement(this.client.getHabbo(), Emulator.getGameEnvironment().getAchievementManager().getAchievement("CameraPhotoCount"));
+        } else {
+            me.refund(charge);
         }
     }
 }

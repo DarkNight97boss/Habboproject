@@ -1,5 +1,6 @@
 package com.eu.habbo.habbohotel.users;
 
+import com.eu.habbo.habbohotel.permissions.Permission;
 import com.eu.habbo.Emulator;
 import com.eu.habbo.habbohotel.achievements.AchievementManager;
 import com.eu.habbo.habbohotel.bots.Bot;
@@ -252,6 +253,55 @@ public class Habbo implements Runnable {
         this.getHabboInfo().addCredits(event.credits);
 
         if (this.client != null) this.client.sendResponse(new UserCreditsComposer(this.client.getHabbo()));
+    }
+
+
+    /**
+     * Addebito atomico di un acquisto, da fare PRIMA di consegnare. Rispetta gli eventi plugin
+     * di giveCredits/givePoints (importo modificabile, annullamento = acquisto rifiutato).
+     *
+     * @return quanto è stato scalato, o {@code null} se il saldo non basta
+     */
+    public CurrencyCharge charge(int credits, int pointsType, int points) {
+        if (credits < 0 || points < 0) return null;
+
+        if (credits > 0) {
+            UserCreditsEvent event = new UserCreditsEvent(this, -credits);
+            if (Emulator.getPluginManager().fireEvent(event).isCancelled()) return null;
+            credits = Math.max(0, -event.credits);
+        }
+        if (points > 0) {
+            UserPointsEvent event = new UserPointsEvent(this, -points, pointsType);
+            if (Emulator.getPluginManager().fireEvent(event).isCancelled()) return null;
+            pointsType = event.type;
+            points = Math.max(0, -event.points);
+        }
+
+        if (!this.getHabboInfo().tryDebit(credits, pointsType, points)) return null;
+
+        this.sendBalance(credits, pointsType, -points);
+        return new CurrencyCharge(credits, pointsType, points);
+    }
+
+    /** Come {@link #charge}, ma chi ha i permessi "infinite" non paga la valuta corrispondente. */
+    public CurrencyCharge chargeUnlessExempt(int credits, int pointsType, int points) {
+        return this.charge(this.hasPermission(Permission.ACC_INFINITE_CREDITS) ? 0 : credits, pointsType,
+                this.hasPermission(Permission.ACC_INFINITE_POINTS) ? 0 : points);
+    }
+
+    /** Restituisce un addebito quando la consegna non è riuscita. */
+    public void refund(CurrencyCharge charge) {
+        if (charge == null) return;
+        if (charge.credits() > 0) this.getHabboInfo().addCredits(charge.credits());
+        if (charge.points() > 0) this.getHabboInfo().addCurrencyAmount(charge.pointsType(), charge.points());
+        this.sendBalance(charge.credits(), charge.pointsType(), charge.points());
+    }
+
+    private void sendBalance(int changedCredits, int pointsType, int pointsDelta) {
+        if (this.client == null) return;
+        if (changedCredits != 0) this.client.sendResponse(new UserCreditsComposer(this));
+        if (pointsDelta != 0)
+            this.client.sendResponse(new UserPointsComposer(this.getHabboInfo().getCurrencyAmount(pointsType), pointsDelta, pointsType));
     }
 
 

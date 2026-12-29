@@ -1,5 +1,6 @@
 package com.eu.habbo.habbohotel.catalog;
 
+import com.eu.habbo.habbohotel.users.CurrencyCharge;
 import com.eu.habbo.Emulator;
 import com.eu.habbo.habbohotel.achievements.AchievementManager;
 import com.eu.habbo.habbohotel.bots.Bot;
@@ -825,8 +826,32 @@ public class CatalogManager {
     }
 
 
+    /**
+     * Tetti giornalieri sugli LTD, validi per chi paga: valgono per l'acquisto e per il regalo.
+     * Avvisa l'utente quando il tetto è raggiunto.
+     */
+    public boolean reachedDailyLtdLimit(Habbo habbo, CatalogItem item) {
+        if (!Emulator.getConfig().getBoolean("hotel.catalog.ltd.limit.enabled")) return false;
+
+        int ltdLimit = Emulator.getConfig().getInt("hotel.purchase.ltd.limit.daily.total");
+        if (habbo.getHabboStats().totalLtds() >= ltdLimit) {
+            habbo.alert(Emulator.getTexts().getValue("error.catalog.buy.limited.daily.total").replace("%itemname%", item.getBaseItems().iterator().next().getFullName()).replace("%limit%", ltdLimit + ""));
+            return true;
+        }
+
+        ltdLimit = Emulator.getConfig().getInt("hotel.purchase.ltd.limit.daily.item");
+        if (habbo.getHabboStats().totalLtds(item.getId()) >= ltdLimit) {
+            habbo.alert(Emulator.getTexts().getValue("error.catalog.buy.limited.daily.item").replace("%itemname%", item.getBaseItems().iterator().next().getFullName()).replace("%limit%", ltdLimit + ""));
+            return true;
+        }
+
+        return false;
+    }
+
     public void purchaseItem(CatalogPage page, CatalogItem item, Habbo habbo, int amount, String extradata, boolean free) {
         Item cBaseItem = null;
+        CurrencyCharge charge = null;
+        boolean delivered = false;
 
         // Fix audit (H3): con handler multithread check e set del flag non erano atomici
         // → due acquisti paralleli passavano entrambi il controllo crediti (double-spend).
@@ -860,19 +885,7 @@ public class CatalogManager {
                         return;
                     }
 
-                    if (Emulator.getConfig().getBoolean("hotel.catalog.ltd.limit.enabled")) {
-                        int ltdLimit = Emulator.getConfig().getInt("hotel.purchase.ltd.limit.daily.total");
-                        if (habbo.getHabboStats().totalLtds() >= ltdLimit) {
-                            habbo.alert(Emulator.getTexts().getValue("error.catalog.buy.limited.daily.total").replace("%itemname%", item.getBaseItems().iterator().next().getFullName()).replace("%limit%", ltdLimit + ""));
-                            return;
-                        }
-
-                        ltdLimit = Emulator.getConfig().getInt("hotel.purchase.ltd.limit.daily.item");
-                        if (habbo.getHabboStats().totalLtds(item.id) >= ltdLimit) {
-                            habbo.alert(Emulator.getTexts().getValue("error.catalog.buy.limited.daily.item").replace("%itemname%", item.getBaseItems().iterator().next().getFullName()).replace("%limit%", ltdLimit + ""));
-                            return;
-                        }
-                    }
+                    if (this.reachedDailyLtdLimit(habbo, item)) return;
                 }
 
                 if (amount > 1) {
@@ -898,6 +911,24 @@ public class CatalogManager {
                     return;
                 }
 
+                int totalCredits = free ? 0 : this.calculateDiscountedPrice(item.getCredits(), amount, item);
+                int totalPoints = free ? 0 : this.calculateDiscountedPrice(item.getPoints(), amount, item);
+
+                if (totalCredits > 0 && habbo.getHabboInfo().getCredits() - totalCredits < 0) return;
+                if (totalPoints > 0 && habbo.getHabboInfo().getCurrencyAmount(item.getPointsType()) - totalPoints < 0)
+                    return;
+
+                // Si paga prima di creare qualsiasi cosa; se la consegna non arriva in fondo il
+                // blocco finally rimborsa. Il lock isPurchasingFurniture copre solo gli altri
+                // acquisti da catalogo, non le altre spese (foto, promozioni, mercatino...).
+                if (!free) {
+                    charge = habbo.chargeUnlessExempt(totalCredits, item.getPointsType(), totalPoints);
+                    if (charge == null) {
+                        habbo.getClient().sendResponse(new AlertPurchaseFailedComposer(AlertPurchaseFailedComposer.SERVER_ERROR));
+                        return;
+                    }
+                }
+
                 if (item.isLimited()) {
                     limitedConfiguration = this.getLimitedConfig(item);
 
@@ -908,13 +939,6 @@ public class CatalogManager {
                     limitedNumber = limitedConfiguration.getNumber();
                     limitedStack = limitedConfiguration.getTotalSet();
                 }
-
-                int totalCredits = free ? 0 : this.calculateDiscountedPrice(item.getCredits(), amount, item);
-                int totalPoints = free ? 0 : this.calculateDiscountedPrice(item.getPoints(), amount, item);
-
-                if (totalCredits > 0 && habbo.getHabboInfo().getCredits() - totalCredits < 0) return;
-                if (totalPoints > 0 && habbo.getHabboInfo().getCurrencyAmount(item.getPointsType()) - totalPoints < 0)
-                    return;
 
                 List<String> badges = new ArrayList<>();
                 Map<AddHabboItemComposer.AddHabboItemCategory, List<Integer>> unseenItems = new HashMap<>();
@@ -1093,17 +1117,20 @@ public class CatalogManager {
                 UserCatalogItemPurchasedEvent purchasedEvent = new UserCatalogItemPurchasedEvent(habbo, item, itemsList, totalCredits, totalPoints, badges);
                 Emulator.getPluginManager().fireEvent(purchasedEvent);
 
-                if (!free && !habbo.getClient().getHabbo().hasPermission(Permission.ACC_INFINITE_CREDITS)) {
-                    if (purchasedEvent.totalCredits > 0) {
-                        habbo.getClient().getHabbo().giveCredits(-purchasedEvent.totalCredits);
+                // Un plugin può aver cambiato il prezzo durante l'evento: si salda la differenza.
+                if (!free) {
+                    int extraCredits = purchasedEvent.totalCredits - totalCredits;
+                    int extraPoints = purchasedEvent.totalPoints - totalPoints;
+                    if ((extraCredits > 0 || extraPoints > 0)
+                            && habbo.chargeUnlessExempt(Math.max(0, extraCredits), item.getPointsType(), Math.max(0, extraPoints)) == null) {
+                        habbo.getClient().sendResponse(new AlertPurchaseFailedComposer(AlertPurchaseFailedComposer.SERVER_ERROR));
+                        return;
+                    }
+                    if (extraCredits < 0 || extraPoints < 0) {
+                        habbo.refund(new CurrencyCharge(Math.min(charge.credits(), Math.max(0, -extraCredits)), charge.pointsType(), Math.min(charge.points(), Math.max(0, -extraPoints))));
                     }
                 }
-
-                if (!free && !habbo.getClient().getHabbo().hasPermission(Permission.ACC_INFINITE_POINTS)) {
-                    if (purchasedEvent.totalPoints > 0) {
-                        habbo.getClient().getHabbo().givePoints(item.getPointsType(), -purchasedEvent.totalPoints);
-                    }
-                }
+                delivered = true;
 
                 if (purchasedEvent.itemsList != null && !purchasedEvent.itemsList.isEmpty()) {
                     habbo.getClient().getHabbo().getInventory().getItemsComponent().addItems(purchasedEvent.itemsList);
@@ -1166,6 +1193,7 @@ public class CatalogManager {
                 habbo.getClient().sendResponse(new AlertPurchaseFailedComposer(AlertPurchaseFailedComposer.SERVER_ERROR));
             }
         } finally {
+            if (!delivered) habbo.refund(charge);
             habbo.getHabboStats().isPurchasingFurniture = false;
         }
     }

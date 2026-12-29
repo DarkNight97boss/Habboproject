@@ -16,6 +16,9 @@ import java.util.Map;
 public class HabboNavigatorWindowSettings {
     private static final Logger LOGGER = LoggerFactory.getLogger(HabboNavigatorWindowSettings.class);
     public final THashMap<String, HabboNavigatorPersonalDisplayMode> displayModes = new THashMap<>(2);
+    /** users_navigator_settings.caption è VARCHAR(128); le categorie reali sono poche decine. */
+    static final int MAX_CATEGORY_LENGTH = 128;
+    static final int MAX_DISPLAY_MODES = 100;
     private final int userId;
     public int x = 100;
     public int y = 100;
@@ -48,6 +51,9 @@ public class HabboNavigatorWindowSettings {
 
     public void insertDisplayMode(String category, ListMode listMode, DisplayMode displayMode) {
         if (!this.displayModes.containsKey(category)) {
+            // Il nome arriva dal client: senza tetto una sessione può riempire la mappa all'infinito.
+            if (!this.acceptsCategory(category)) return;
+
             try (Connection connection = Emulator.getDatabase().getDataSource().getConnection();
                  PreparedStatement statement = connection.prepareStatement("INSERT INTO users_navigator_settings (user_id, caption, list_type, display) VALUES (?, ?, ?, ?)")) {
                 statement.setInt(1, this.userId);
@@ -61,6 +67,11 @@ public class HabboNavigatorWindowSettings {
 
             this.displayModes.put(category, new HabboNavigatorPersonalDisplayMode(listMode, displayMode));
         }
+    }
+
+    boolean acceptsCategory(String category) {
+        return category != null && !category.isEmpty() && category.length() <= MAX_CATEGORY_LENGTH
+                && this.displayModes.size() < MAX_DISPLAY_MODES;
     }
 
     public void setDisplayMode(String category, DisplayMode displayMode) {

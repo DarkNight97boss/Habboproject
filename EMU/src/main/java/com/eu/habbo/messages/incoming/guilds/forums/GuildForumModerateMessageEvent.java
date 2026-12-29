@@ -1,13 +1,11 @@
 package com.eu.habbo.messages.incoming.guilds.forums;
 
+import com.eu.habbo.habbohotel.guilds.forums.ForumAccess;
 import com.eu.habbo.Emulator;
 import com.eu.habbo.habbohotel.guilds.Guild;
-import com.eu.habbo.habbohotel.guilds.GuildMember;
-import com.eu.habbo.habbohotel.guilds.GuildRank;
 import com.eu.habbo.habbohotel.guilds.forums.ForumThread;
 import com.eu.habbo.habbohotel.guilds.forums.ForumThreadComment;
 import com.eu.habbo.habbohotel.guilds.forums.ForumThreadState;
-import com.eu.habbo.habbohotel.permissions.Permission;
 import com.eu.habbo.messages.incoming.MessageHandler;
 import com.eu.habbo.messages.outgoing.generic.alerts.BubbleAlertComposer;
 import com.eu.habbo.messages.outgoing.generic.alerts.BubbleAlertKeys;
@@ -49,27 +47,14 @@ public class GuildForumModerateMessageEvent extends MessageHandler {
             return;
         }
 
-        boolean hasStaffPermissions = this.client.getHabbo().hasPermission(Permission.ACC_MODTOOL_TICKET_Q);
+        ForumThreadState newState = ForumAccess.of(guild, this.client.getHabbo()).resolveModeration(comment.getState(), state, true);
 
-        GuildMember member = Emulator.getGameEnvironment().getGuildManager().getGuildMember(guildId, this.client.getHabbo().getHabboInfo().getId());
-        if (member == null) {
-            this.client.sendResponse(new ConnectionErrorComposer(401));
-            return;
-        }
-
-        boolean isGuildAdministrator = (guild.getOwnerId() == this.client.getHabbo().getHabboInfo().getId() || member.getRank().equals(GuildRank.ADMIN));
-
-        if (!isGuildAdministrator && !hasStaffPermissions) {
+        if (newState == null) {
             this.client.sendResponse(new ConnectionErrorComposer(403));
             return;
         }
 
-        if (state == ForumThreadState.HIDDEN_BY_GUILD_ADMIN.getStateId() && !hasStaffPermissions) {
-            this.client.sendResponse(new ConnectionErrorComposer(403));
-            return;
-        }
-
-        comment.setState(ForumThreadState.fromValue(state));
+        comment.setState(newState);
         comment.setAdminId(this.client.getHabbo().getHabboInfo().getId());
         this.client.sendResponse(new PostUpdateMessageComposer(guild.getId(), thread.getThreadId(), comment));
 

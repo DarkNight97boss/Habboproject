@@ -1,12 +1,10 @@
 package com.eu.habbo.messages.incoming.guilds.forums;
 
+import com.eu.habbo.habbohotel.guilds.forums.ForumAccess;
 import com.eu.habbo.Emulator;
 import com.eu.habbo.habbohotel.guilds.Guild;
-import com.eu.habbo.habbohotel.guilds.GuildMember;
-import com.eu.habbo.habbohotel.guilds.GuildRank;
 import com.eu.habbo.habbohotel.guilds.forums.ForumThread;
 import com.eu.habbo.habbohotel.guilds.forums.ForumThreadState;
-import com.eu.habbo.habbohotel.permissions.Permission;
 import com.eu.habbo.messages.incoming.MessageHandler;
 import com.eu.habbo.messages.outgoing.generic.alerts.BubbleAlertComposer;
 import com.eu.habbo.messages.outgoing.generic.alerts.BubbleAlertKeys;
@@ -26,8 +24,7 @@ public class GuildForumModerateThreadEvent extends MessageHandler {
         int guildId = packet.readInt();
         int threadId = packet.readInt();
         int state = packet.readInt();
-        // STATE 20 - HIDDEN_BY_GUILD_ADMIN = HIDDEN BY GUILD ADMINS/ HOTEL MODERATORS
-        // STATE 1 = VISIBLE THREAD
+        // 1 = ripristina, 10 = nascondi, 20 = elimina: regole in ForumAccess.resolveModeration
 
         Guild guild = Emulator.getGameEnvironment().getGuildManager().getGuild(guildId);
         ForumThread thread = ForumThread.getById(threadId);
@@ -37,28 +34,20 @@ public class GuildForumModerateThreadEvent extends MessageHandler {
             return;
         }
 
-        GuildMember member = Emulator.getGameEnvironment().getGuildManager().getGuildMember(guildId, this.client.getHabbo().getHabboInfo().getId());
-        boolean hasStaffPerms = this.client.getHabbo().hasPermission(Permission.ACC_MODTOOL_TICKET_Q);
-
-        if (member == null && !hasStaffPerms && guild.getOwnerId() != this.client.getHabbo().getHabboInfo().getId()) {
-            this.client.sendResponse(new ConnectionErrorComposer(401));
-            return;
-        }
-
         // Fix audit (IDOR): il thread deve appartenere alla gilda su cui si valutano i permessi.
         if (thread.getGuildId() != guildId) {
             this.client.sendResponse(new ConnectionErrorComposer(404));
             return;
         }
 
-        boolean isGuildAdmin = (guild.getOwnerId() == this.client.getHabbo().getHabboInfo().getId() || (member != null && member.getRank().equals(GuildRank.ADMIN)));
+        ForumThreadState newState = ForumAccess.of(guild, this.client.getHabbo()).resolveModeration(thread.getState(), state, false);
 
-        if (!isGuildAdmin && !hasStaffPerms) {
+        if (newState == null) {
             this.client.sendResponse(new ConnectionErrorComposer(403));
             return;
         }
 
-        thread.setState(ForumThreadState.fromValue(state)); // sets state as defined in the packet
+        thread.setState(newState);
         thread.run();
 
         switch (state) {
@@ -72,6 +61,6 @@ public class GuildForumModerateThreadEvent extends MessageHandler {
         }
 
         this.client.sendResponse(new GuildForumThreadMessagesComposer(thread));
-        this.client.sendResponse(new GuildForumThreadsComposer(guild, 0));
+        this.client.sendResponse(new GuildForumThreadsComposer(guild, 0, true));
     }
 }

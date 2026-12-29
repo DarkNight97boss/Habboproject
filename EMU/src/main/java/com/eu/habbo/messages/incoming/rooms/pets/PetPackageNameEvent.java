@@ -1,5 +1,6 @@
 package com.eu.habbo.messages.incoming.rooms.pets;
 
+import com.eu.habbo.messages.incoming.catalog.CheckPetNameEvent;
 import com.eu.habbo.Emulator;
 import com.eu.habbo.habbohotel.pets.Pet;
 import com.eu.habbo.habbohotel.rooms.Room;
@@ -16,7 +17,7 @@ public class PetPackageNameEvent extends MessageHandler {
     @Override
     public void handle() throws Exception {
         int itemId = this.packet.readInt();
-        String name = this.packet.readString();
+        String name = this.packet.readString(64);
 
         Room room = this.client.getHabbo().getHabboInfo().getCurrentRoom();
 
@@ -24,7 +25,16 @@ public class PetPackageNameEvent extends MessageHandler {
             HabboItem item = room.getHabboItem(itemId);
             if (item != null) {
                 if (item.getUserId() == this.client.getHabbo().getHabboInfo().getId()) {
-                    if (name.matches("^[a-zA-Z0-9]*$")) {
+                    // Stessi limiti di CheckPetNameEvent, applicati prima di consumare la scatola.
+                    if (name.length() < CheckPetNameEvent.PET_NAME_LENGTH_MINIMUM) {
+                        this.client.sendResponse(new PetPackageNameValidationComposer(itemId, PetPackageNameValidationComposer.NAME_TOO_SHORT, ""));
+                        return;
+                    }
+                    if (name.length() > CheckPetNameEvent.PET_NAME_LENGTH_MAXIMUM) {
+                        this.client.sendResponse(new PetPackageNameValidationComposer(itemId, PetPackageNameValidationComposer.NAME_TOO_LONG, ""));
+                        return;
+                    }
+                    if (name.matches("^[a-zA-Z0-9]+$")) {
                         // Atomically claim the box BEFORE creating the pet — two parallel
                         // confirmations would otherwise both pass the getHabboItem check and
                         // both create a pet, then both delete the (single) box.

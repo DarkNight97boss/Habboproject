@@ -87,24 +87,14 @@
         <appender-ref ref="FileErrorsSql" />
     </appender>
 
-    <logger name="io.netty">
-        <level value="info"/>
-    </logger>
+    <logger name="io.netty" level="info"/>
 
-    <logger name="com.zaxxer.hikari">
-        <level value="error"/>
-    </logger>
+    <logger name="com.zaxxer.hikari" level="error"/>
 
     <!-- Tighten noisy hot-path loggers so they don't dominate the async queue. -->
-    <logger name="com.eu.habbo.habbohotel.rooms.Room">
-        <level value="warn"/>
-    </logger>
-    <logger name="com.eu.habbo.habbohotel.rooms.RoomManager">
-        <level value="warn"/>
-    </logger>
-    <logger name="com.eu.habbo.habbohotel.items.interactions">
-        <level value="warn"/>
-    </logger>
+    <logger name="com.eu.habbo.habbohotel.rooms.Room" level="warn"/>
+    <logger name="com.eu.habbo.habbohotel.rooms.RoomManager" level="warn"/>
+    <logger name="com.eu.habbo.habbohotel.items.interactions" level="warn"/>
 
     <root level="info">
         <appender-ref ref="Console" />

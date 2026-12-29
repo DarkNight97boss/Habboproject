@@ -104,7 +104,7 @@ async function tooRecent(before, after)
     const out = [];
     await Promise.all(fresh.map(async p =>
     {
-        const published = (await getJson(`https://registry.npmjs.org/${p.name.replace('/', '%2f')}`)).time?.[p.version];
+        const published = (await getJson(`https://registry.npmjs.org/${encodeURIComponent(p.name)}`)).time?.[p.version];
         if(!published || Date.now() - Date.parse(published) < MIN_AGE_DAYS * 86_400_000) out.push(`${key(p)} (${published ?? 'data ignota'})`);
     }));
     return out;

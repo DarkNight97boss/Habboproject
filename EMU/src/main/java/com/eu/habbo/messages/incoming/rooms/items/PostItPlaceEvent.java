@@ -27,6 +27,8 @@ public class PostItPlaceEvent extends MessageHandler {
 
                 if (item instanceof InteractionPostIt) {
                     if (room.getPostItNotes().size() < Room.MAXIMUM_POSTITNOTES) {
+                        if (this.client.getHabbo().getInventory().getItemsComponent().getAndClaim(itemId) == null)
+                            return;
                         room.addHabboItem(item);
                         item.setExtradata("FFFF33");
                         item.setRoomId(this.client.getHabbo().getHabboInfo().getCurrentRoom().getId());
@@ -34,7 +36,6 @@ public class PostItPlaceEvent extends MessageHandler {
                         item.setUserId(this.client.getHabbo().getHabboInfo().getId());
                         item.needsUpdate(true);
                         room.sendComposer(new AddWallItemComposer(item, this.client.getHabbo().getHabboInfo().getUsername()).compose());
-                        this.client.getHabbo().getInventory().getItemsComponent().removeHabboItem(item);
                         this.client.sendResponse(new RemoveHabboItemComposer(item.getGiftAdjustedId()));
                         item.setFromGift(false);
                         Emulator.getThreading().run(item);

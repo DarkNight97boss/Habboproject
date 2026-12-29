@@ -1,5 +1,6 @@
 package com.eu.habbo.messages.incoming.catalog;
 
+import com.eu.habbo.habbohotel.users.CurrencyCharge;
 import com.eu.habbo.Emulator;
 import com.eu.habbo.habbohotel.bots.BotManager;
 import com.eu.habbo.habbohotel.catalog.*;
@@ -98,7 +99,7 @@ public class CatalogBuyItemEvent extends MessageHandler {
                     int maxRooms = this.client.getHabbo().getHabboStats().hasActiveClub() ? RoomManager.MAXIMUM_ROOMS_HC : RoomManager.MAXIMUM_ROOMS_USER;
 
                     // Fix audit: il bundle saltava il check rank/enabled della pagina.
-                    if (!page.isEnabled() || page.getRank() > this.client.getHabbo().getHabboInfo().getRank().getId()) {
+                    if (!page.isEnabled() || (page.isClubOnly() && !this.client.getHabbo().getHabboStats().hasActiveClub()) || page.getRank() > this.client.getHabbo().getHabboInfo().getRank().getId()) {
                         this.client.sendResponse(new AlertPurchaseFailedComposer(AlertPurchaseFailedComposer.SERVER_ERROR).compose());
                         return;
                     }
@@ -107,11 +108,9 @@ public class CatalogBuyItemEvent extends MessageHandler {
                        this.client.sendResponse(new PurchaseOKComposer(null)); // Send this so the alert disappears, not sure if this is how it should be handled :S
                        return;
                     }
-                        if (!this.client.getHabbo().hasPermission(Permission.ACC_INFINITE_CREDITS)) { //if the player has this perm disabled
-                            this.client.getHabbo().giveCredits(-roomBundleItem.getCredits()); // takes their credits away
-                        }
-                        if (!this.client.getHabbo().hasPermission(Permission.ACC_INFINITE_POINTS)) { //if the player has this perm disabled
-                            this.client.getHabbo().givePoints(roomBundleItem.getPointsType(), -roomBundleItem.getPoints()); // takes their points away
+                        if (this.client.getHabbo().chargeUnlessExempt(roomBundleItem.getCredits(), roomBundleItem.getPointsType(), roomBundleItem.getPoints()) == null) {
+                            this.client.sendResponse(new AlertPurchaseFailedComposer(AlertPurchaseFailedComposer.SERVER_ERROR));
+                            return;
                         }
                         ((RoomBundleLayout) page).buyRoom(this.client.getHabbo()); // grant the room only after charging
                         this.client.sendResponse(new PurchaseOKComposer()); // Sends the composer to close the window.
@@ -144,10 +143,24 @@ public class CatalogBuyItemEvent extends MessageHandler {
                 return;
             }
 
+            // Fix audit: RequestCatalogPageEvent non mostra le pagine disattivate, ma l'acquisto
+            // diretto per id (o dalla ricerca, pageId -1) le accettava ancora.
+            if (!page.isEnabled()) {
+                this.client.sendResponse(new AlertPurchaseUnavailableComposer(AlertPurchaseUnavailableComposer.ILLEGAL));
+                return;
+            }
+
+            if (page.isClubOnly() && !this.client.getHabbo().getHabboStats().hasActiveClub()) {
+                this.client.sendResponse(new AlertPurchaseUnavailableComposer(AlertPurchaseUnavailableComposer.REQUIRES_CLUB));
+                return;
+            }
+
             if (page instanceof ClubBuyLayout || page instanceof VipBuyLayout) {
                 ClubOffer item = Emulator.getGameEnvironment().getCatalogManager().clubOffers.get(itemId);
 
-                if (item == null) {
+                // Le offerte "deal" sono lo sconto di rinnovo: hanno condizioni proprie, verificate
+                // solo da CatalogBuyClubDiscountEvent.
+                if (item == null || item.isDeal()) {
                     this.client.sendResponse(new AlertPurchaseFailedComposer(AlertPurchaseFailedComposer.SERVER_ERROR).compose());
                     return;
                 }
@@ -173,14 +186,12 @@ public class CatalogBuyItemEvent extends MessageHandler {
                     if (this.client.getHabbo().getHabboInfo().getCredits() < totalCredits)
                         return;
 
-                    if (!this.client.getHabbo().hasPermission(Permission.ACC_INFINITE_CREDITS))
-                        this.client.getHabbo().giveCredits(-totalCredits);
-
-                    if (!this.client.getHabbo().hasPermission(Permission.ACC_INFINITE_POINTS))
-                        this.client.getHabbo().givePoints(item.getPointsType(), -totalDuckets);
-
+                    CurrencyCharge charge = this.client.getHabbo().chargeUnlessExempt(totalCredits, item.getPointsType(), totalDuckets);
+                    if (charge == null)
+                        return;
 
                     if(this.client.getHabbo().getHabboStats().createSubscription(Subscription.HABBO_CLUB, (totalDays * 86400)) == null) {
+                        this.client.getHabbo().refund(charge);
                         this.client.sendResponse(new AlertPurchaseFailedComposer(AlertPurchaseFailedComposer.SERVER_ERROR).compose());
                         throw new Exception("Impossibile creare o estendere la sottoscrizione");
                     }

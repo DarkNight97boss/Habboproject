@@ -1,5 +1,6 @@
 package com.eu.habbo.messages.incoming.catalog;
 
+import com.eu.habbo.habbohotel.users.CurrencyCharge;
 import com.eu.habbo.Emulator;
 import com.eu.habbo.habbohotel.achievements.AchievementManager;
 import com.eu.habbo.habbohotel.catalog.CatalogItem;
@@ -61,6 +62,8 @@ public class CatalogBuyItemAsGiftEvent extends MessageHandler {
                 this.client.getHabbo().getHabboStats().isPurchasingFurniture = true;
             }
 
+            CurrencyCharge charge = null;
+            boolean delivered = false;
             try {
 
                 int pageId = this.packet.readInt();
@@ -153,7 +156,7 @@ public class CatalogBuyItemAsGiftEvent extends MessageHandler {
                         return;
                     }
 
-                    if (item.isClubOnly() && !this.client.getHabbo().getHabboStats().hasActiveClub()) {
+                    if ((item.isClubOnly() || page.isClubOnly()) && !this.client.getHabbo().getHabboStats().hasActiveClub()) {
                         this.client.sendResponse(new AlertPurchaseUnavailableComposer(AlertPurchaseUnavailableComposer.REQUIRES_CLUB));
                         return;
                     }
@@ -170,6 +173,9 @@ public class CatalogBuyItemAsGiftEvent extends MessageHandler {
                             this.client.sendResponse(new AlertLimitedSoldOutComposer());
                             return;
                         }
+                        if (Emulator.getGameEnvironment().getCatalogManager().reachedDailyLtdLimit(this.client.getHabbo(), item)) {
+                            return;
+                        }
                         // sellRare() moved below: consume limited stock only after the purchase commits
                         // (otherwise a later failure burns a serial without delivering the item).
                     }
@@ -178,6 +184,17 @@ public class CatalogBuyItemAsGiftEvent extends MessageHandler {
                     int totalPoints = item.getPoints();
 
                     if(totalCredits > this.client.getHabbo().getHabboInfo().getCredits() || totalPoints > this.client.getHabbo().getHabboInfo().getCurrencyAmount(item.getPointsType())) {
+                        this.client.sendResponse(new AlertPurchaseUnavailableComposer(AlertPurchaseUnavailableComposer.ILLEGAL));
+                        return;
+                    }
+
+                    // Si paga prima di creare il regalo; il finally rimborsa se non viene consegnato.
+                    // I ducket (tipo 0) hanno un permesso di esenzione proprio.
+                    boolean pointsExempt = this.client.getHabbo().hasPermission(item.getPointsType() == 0 ? Permission.ACC_INFINITE_PIXELS : Permission.ACC_INFINITE_POINTS);
+                    charge = this.client.getHabbo().charge(
+                            this.client.getHabbo().hasPermission(Permission.ACC_INFINITE_CREDITS) ? 0 : totalCredits,
+                            item.getPointsType(), pointsExempt ? 0 : totalPoints);
+                    if (charge == null) {
                         this.client.sendResponse(new AlertPurchaseUnavailableComposer(AlertPurchaseUnavailableComposer.ILLEGAL));
                         return;
                     }
@@ -343,7 +360,10 @@ public class CatalogBuyItemAsGiftEvent extends MessageHandler {
                         return;
                     }
 
+                    delivered = true;
+
                     if (item.isLimited()) {
+                        this.client.getHabbo().getHabboStats().addLtdLog(item.getId(), Emulator.getIntUnixTimestamp());
                         item.sellRare(); // consume limited stock now that the gift is created and the purchase commits
                     }
                     // Fix audit (H15): marca il serial LTD come venduto (catalog_items_limited.user_id),
@@ -374,25 +394,13 @@ public class CatalogBuyItemAsGiftEvent extends MessageHandler {
                         AchievementManager.progressAchievement(userId, Emulator.getGameEnvironment().getAchievementManager().getAchievement("GiftReceiver"));
                     }
 
-                    if (!this.client.getHabbo().hasPermission(Permission.ACC_INFINITE_CREDITS)) {
-                        if (totalCredits > 0) {
-                            this.client.getHabbo().giveCredits(-totalCredits);
-                        }
-                    }
-                    if (totalPoints > 0) {
-                        if (item.getPointsType() == 0 && !this.client.getHabbo().hasPermission(Permission.ACC_INFINITE_PIXELS)) {
-                            this.client.getHabbo().givePixels(-totalPoints);
-                        } else if (!this.client.getHabbo().hasPermission(Permission.ACC_INFINITE_POINTS)) {
-                            this.client.getHabbo().givePoints(item.getPointsType(), -totalPoints);
-                        }
-                    }
-
                     this.client.sendResponse(new PurchaseOKComposer(item));
                 } catch (Exception e) {
                     LOGGER.error("Eccezione intercettata", e);
                     this.client.sendResponse(new AlertPurchaseFailedComposer(AlertPurchaseFailedComposer.SERVER_ERROR));
                 }
             } finally {
+                if (!delivered) this.client.getHabbo().refund(charge);
                 this.client.getHabbo().getHabboStats().isPurchasingFurniture = false;
             }
         } else {

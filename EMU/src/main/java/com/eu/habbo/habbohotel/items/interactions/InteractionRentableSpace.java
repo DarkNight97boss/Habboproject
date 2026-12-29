@@ -126,7 +126,7 @@ public class InteractionRentableSpace extends HabboItem {
         super.serializeExtradata(serverMessage);
     }
 
-    public void rent(Habbo habbo) {
+    public synchronized void rent(Habbo habbo) {
         if (this.isRented())
             return;
 
@@ -139,7 +139,9 @@ public class InteractionRentableSpace extends HabboItem {
         if (habbo.getHabboStats().getClubExpireTimestamp() < Emulator.getIntUnixTimestamp())
             return;
 
-        habbo.giveCredits(-this.rentCost()); // Fix audit: il costo era controllato ma mai scalato
+        if (habbo.charge(this.rentCost(), 0, 0) == null)
+            return;
+
         this.setRenterId(habbo.getHabboInfo().getId());
         this.setRenterName(habbo.getHabboInfo().getUsername());
         this.setEndTimestamp(Emulator.getIntUnixTimestamp() + (7 * 86400));

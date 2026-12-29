@@ -44,26 +44,36 @@ public class RoomPlaceItemEvent extends MessageHandler {
         // proceed to placeFloorFurniAt, leaving the same item placed twice / in two
         // rooms simultaneously (classic place-dupe primitive).
         synchronized (item) {
-            if (this.client.getHabbo().getInventory().getItemsComponent().getHabboItem(itemId) == null) {
+            // Presa atomica dall'inventario prima di piazzare: il lock sull'oggetto ferma solo un
+            // altro "piazza", non uno scambio o una vendita che lo stiano prendendo nel frattempo.
+            if (this.client.getHabbo().getInventory().getItemsComponent().getAndClaim(itemId) == null) {
                 return;
             }
 
-            this.placeItem(item, itemId, values, room, rentSpace);
+            int originalRoomId = item.getRoomId();
+            boolean placed = false;
+            try {
+                placed = this.placeItem(item, itemId, values, room, rentSpace);
+            } finally {
+                if (!placed && item.getRoomId() == originalRoomId) {
+                    this.client.getHabbo().getInventory().getItemsComponent().addItem(item);
+                }
+            }
         }
     }
 
-    private void placeItem(HabboItem item, int itemId, String[] values, Room room, HabboItem rentSpace) throws Exception {
+    private boolean placeItem(HabboItem item, int itemId, String[] values, Room room, HabboItem rentSpace) throws Exception {
         if (room.getId() != item.getRoomId() && item.getRoomId() != 0)
-            return;
+            return false;
 
         //TODO move this to canStackAt() though find a way to handle the different bubble alert keys
         if (item instanceof InteractionMoodLight && !room.getRoomSpecialTypes().getItemsOfType(InteractionMoodLight.class).isEmpty()) {
             this.client.sendResponse(new BubbleAlertComposer(BubbleAlertKeys.FURNITURE_PLACEMENT_ERROR.key, FurnitureMovementError.MAX_DIMMERS.errorCode));
-            return;
+            return false;
         }
         if (item instanceof InteractionJukeBox && !room.getRoomSpecialTypes().getItemsOfType(InteractionJukeBox.class).isEmpty()) {
             this.client.sendResponse(new BubbleAlertComposer(BubbleAlertKeys.FURNITURE_PLACEMENT_ERROR.key, FurnitureMovementError.MAX_SOUNDFURNI.errorCode));
-            return;
+            return false;
         }
 
         if (item.getBaseItem().getType() == FurnitureType.FLOOR) {
@@ -78,7 +88,7 @@ public class RoomPlaceItemEvent extends MessageHandler {
                 String userName  = this.client.getHabbo().getHabboInfo().getUsername();
                 int roomId = room.getId();
                 ScripterManager.scripterDetected(this.client, "User [" + userName + "] tried to place a furni with itemId [" + itemId + "] at a tile which is not existing in room [" + roomId + "], tile: [" + x + "," + y + "]");
-                return;
+                return false;
             }
 
             HabboItem buildArea = null;
@@ -98,35 +108,35 @@ public class RoomPlaceItemEvent extends MessageHandler {
                         item instanceof InteractionPuzzleBox ||
                         item.getBaseItem().getType() == FurnitureType.WALL) {
                     this.client.sendResponse(new BubbleAlertComposer(BubbleAlertKeys.FURNITURE_PLACEMENT_ERROR.key, FurnitureMovementError.NO_RIGHTS.errorCode));
-                    return;
+                    return false;
                 }
                 if (rentSpace != null && !RoomLayout.squareInSquare(RoomLayout.getRectangle(rentSpace.getX(), rentSpace.getY(), rentSpace.getBaseItem().getWidth(), rentSpace.getBaseItem().getLength(), rentSpace.getRotation()), RoomLayout.getRectangle(x, y, item.getBaseItem().getWidth(), item.getBaseItem().getLength(), rotation))) {
                     this.client.sendResponse(new BubbleAlertComposer(BubbleAlertKeys.FURNITURE_PLACEMENT_ERROR.key, FurnitureMovementError.NO_RIGHTS.errorCode));
-                    return;
+                    return false;
                 }
             }
             FurnitureMovementError error = room.canPlaceFurnitureAt(item, this.client.getHabbo(), tile, rotation);
 
             if (!error.equals(FurnitureMovementError.NONE)) {
                 this.client.sendResponse(new BubbleAlertComposer(BubbleAlertKeys.FURNITURE_PLACEMENT_ERROR.key, error.errorCode));
-                return;
+                return false;
             }
 
             error = room.placeFloorFurniAt(item, tile, rotation, this.client.getHabbo());
             if (!error.equals(FurnitureMovementError.NONE)) {
                 this.client.sendResponse(new BubbleAlertComposer(BubbleAlertKeys.FURNITURE_PLACEMENT_ERROR.key, error.errorCode));
-                return;
+                return false;
             }
         } else {
             FurnitureMovementError error = room.placeWallFurniAt(item, values[1] + " " + values[2] + " " + values[3], this.client.getHabbo());
             if (!error.equals(FurnitureMovementError.NONE)) {
                 this.client.sendResponse(new BubbleAlertComposer(BubbleAlertKeys.FURNITURE_PLACEMENT_ERROR.key, error.errorCode));
-                return;
+                return false;
             }
         }
 
         this.client.sendResponse(new RemoveHabboItemComposer(item.getGiftAdjustedId()));
-        this.client.getHabbo().getInventory().getItemsComponent().removeHabboItem(item.getId());
         item.setFromGift(false);
+        return true;
     }
 }

@@ -1,5 +1,6 @@
 package com.eu.habbo.messages.incoming.camera;
 
+import com.eu.habbo.habbohotel.users.CurrencyCharge;
 import com.eu.habbo.Emulator;
 import com.eu.habbo.habbohotel.users.Habbo;
 import com.eu.habbo.messages.incoming.MessageHandler;
@@ -58,10 +59,13 @@ public class CameraPublishToWebEvent extends MessageHandler {
                 // Reserve the cooldown slot FIRST so a parallel attempt that
                 // somehow bypasses the synchronized block (e.g. plugin event
                 // re-entrancy) sees the bumped timestamp.
+                int previousPublish = habbo.getHabboInfo().getWebPublishTimestamp();
                 habbo.getHabboInfo().setWebPublishTimestamp(timestamp);
+                CurrencyCharge charge = null;
 
                 UserPublishPictureEvent publishPictureEvent = new UserPublishPictureEvent(habbo, habbo.getHabboInfo().getPhotoURL(), timestamp, habbo.getHabboInfo().getPhotoRoomId());
-                if (!Emulator.getPluginManager().fireEvent(publishPictureEvent).isCancelled()) {
+                if (!Emulator.getPluginManager().fireEvent(publishPictureEvent).isCancelled()
+                        && (charge = habbo.charge(0, CameraPublishToWebEvent.CAMERA_PUBLISH_POINTS_TYPE, CameraPublishToWebEvent.CAMERA_PUBLISH_POINTS)) != null) {
                     try (Connection connection = Emulator.getDatabase().getDataSource().getConnection();
                          PreparedStatement statement = connection.prepareStatement("INSERT INTO camera_web (user_id, room_id, timestamp, url) VALUES (?, ?, ?, ?)")) {
                         statement.setInt(1, habbo.getHabboInfo().getId());
@@ -70,7 +74,6 @@ public class CameraPublishToWebEvent extends MessageHandler {
                         statement.setString(4, publishPictureEvent.URL);
                         statement.execute();
 
-                        habbo.givePoints(CameraPublishToWebEvent.CAMERA_PUBLISH_POINTS_TYPE, -CameraPublishToWebEvent.CAMERA_PUBLISH_POINTS);
                         isOk = true;
 
                         // Event-bus CMS (best-effort, async, no-op se non configurato).
@@ -80,13 +83,14 @@ public class CameraPublishToWebEvent extends MessageHandler {
                             // intenzionalmente ignorato
                         }
                     } catch (SQLException e) {
-                        // DB insert failed -> roll back the cooldown reservation.
-                        habbo.getHabboInfo().setWebPublishTimestamp(habbo.getHabboInfo().getWebPublishTimestamp());
+                        // DB insert failed -> roll back the charge and the cooldown reservation.
+                        habbo.refund(charge);
+                        habbo.getHabboInfo().setWebPublishTimestamp(previousPublish);
                         LOGGER.error("Eccezione SQL intercettata", e);
                     }
                 } else {
-                    // Cancelled by a plugin -> roll back the cooldown reservation.
-                    habbo.getHabboInfo().setWebPublishTimestamp(habbo.getHabboInfo().getWebPublishTimestamp());
+                    // Cancelled by a plugin or not paid -> roll back the cooldown reservation.
+                    habbo.getHabboInfo().setWebPublishTimestamp(previousPublish);
                 }
             }
 

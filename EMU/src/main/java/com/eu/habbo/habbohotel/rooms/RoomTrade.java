@@ -68,11 +68,12 @@ public class RoomTrade {
     public synchronized void offerItem(Habbo habbo, HabboItem item) {
         RoomTradeUser user = this.getRoomTradeUserForHabbo(habbo);
 
-        if (user.getItems().contains(item))
+        // Presa atomica: se un altro pacchetto (piazza, vendi, crea) ha già tolto l'oggetto
+        // dall'inventario, non può più entrare nello scambio.
+        HabboItem claimed = habbo.getInventory().getItemsComponent().getAndClaim(item.getId());
+        if (claimed == null)
             return;
-
-        habbo.getInventory().getItemsComponent().removeHabboItem(item);
-        user.getItems().add(item);
+        user.getItems().add(claimed);
 
         this.markModified();
         this.clearAccepted();
@@ -83,9 +84,9 @@ public class RoomTrade {
         RoomTradeUser user = this.getRoomTradeUserForHabbo(habbo);
 
         for (HabboItem item : items) {
-            if (!user.getItems().contains(item)) {
-                habbo.getInventory().getItemsComponent().removeHabboItem(item);
-                user.getItems().add(item);
+            HabboItem claimed = habbo.getInventory().getItemsComponent().getAndClaim(item.getId());
+            if (claimed != null) {
+                user.getItems().add(claimed);
             }
         }
 
@@ -174,7 +175,8 @@ public class RoomTrade {
         for (RoomTradeUser roomTradeUser : this.users) {
             int ownerId = roomTradeUser.getHabbo().getHabboInfo().getId();
             for (HabboItem item : roomTradeUser.getItems()) {
-                if (item.getUserId() != ownerId) {
+                // room_id diverso da 0: l'oggetto è piazzato, non più in inventario.
+                if (item.getUserId() != ownerId || item.getRoomId() != 0) {
                     this.sendMessageToUsers(new TradeClosedComposer(roomTradeUser.getHabbo().getRoomUnit().getId(), TradeClosedComposer.ITEMS_NOT_FOUND));
                     this.returnItems();
                     return false;
@@ -373,6 +375,8 @@ public class RoomTrade {
 
     private void returnItems() {
         for (RoomTradeUser user : this.users) {
+            int ownerId = user.getHabbo().getHabboInfo().getId();
+            user.getItems().removeIf(item -> item.getUserId() != ownerId || item.getRoomId() != 0);
             user.putItemsIntoInventory();
         }
     }

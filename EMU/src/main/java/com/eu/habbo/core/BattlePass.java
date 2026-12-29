@@ -337,7 +337,8 @@ public final class BattlePass {
         int diamonds = habbo.getHabboInfo().getCurrencyAmount(5);
         if (diamonds < cost) return false;
 
-        habbo.givePoints(5, -cost);
+        com.eu.habbo.habbohotel.users.CurrencyCharge charge = habbo.charge(0, 5, cost);
+        if (charge == null) return false;
         try (Connection connection = Emulator.getDatabase().getDataSource().getConnection();
              PreparedStatement ps = connection.prepareStatement(
                      "INSERT INTO battlepass_progress (user_id, season_id, xp, is_premium) VALUES (?, ?, 0, 1) " +
@@ -347,8 +348,7 @@ public final class BattlePass {
             ps.executeUpdate();
         } catch (Exception e) {
             LOGGER.error("Salvataggio BattlePass.buyPremium fallito", e);
-            // Best-effort refund — emulator currency add cannot fail.
-            habbo.givePoints(5, cost);
+            habbo.refund(charge);
             return false;
         }
         AuditLog.record(userId, habbo.getHabboInfo().getUsername(), "BATTLEPASS_BUY_PREMIUM",

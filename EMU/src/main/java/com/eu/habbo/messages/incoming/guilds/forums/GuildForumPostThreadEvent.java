@@ -1,12 +1,10 @@
 package com.eu.habbo.messages.incoming.guilds.forums;
 
+import com.eu.habbo.habbohotel.guilds.forums.ForumAccess;
 import com.eu.habbo.Emulator;
 import com.eu.habbo.habbohotel.guilds.Guild;
-import com.eu.habbo.habbohotel.guilds.GuildMember;
-import com.eu.habbo.habbohotel.guilds.GuildRank;
 import com.eu.habbo.habbohotel.guilds.forums.ForumThread;
 import com.eu.habbo.habbohotel.guilds.forums.ForumThreadComment;
-import com.eu.habbo.habbohotel.permissions.Permission;
 import com.eu.habbo.messages.incoming.MessageHandler;
 import com.eu.habbo.messages.outgoing.guilds.forums.GuildForumAddCommentComposer;
 import com.eu.habbo.messages.outgoing.guilds.forums.GuildForumThreadMessagesComposer;
@@ -29,7 +27,7 @@ public class GuildForumPostThreadEvent extends MessageHandler {
 
         Guild guild = Emulator.getGameEnvironment().getGuildManager().getGuild(guildId);
 
-        if (guild == null) {
+        if (guild == null || !guild.hasForum()) {
             this.client.sendResponse(new ConnectionErrorComposer(404));
             return;
         }
@@ -39,9 +37,7 @@ public class GuildForumPostThreadEvent extends MessageHandler {
             return;
         }
 
-        boolean isStaff = this.client.getHabbo().hasPermission(Permission.ACC_MODTOOL_TICKET_Q);
-
-        GuildMember member = Emulator.getGameEnvironment().getGuildManager().getGuildMember(guildId, this.client.getHabbo().getHabboInfo().getId());
+        ForumAccess access = ForumAccess.of(guild, this.client.getHabbo());
 
         ForumThread thread = ForumThread.getById(threadId);
 
@@ -54,11 +50,7 @@ public class GuildForumPostThreadEvent extends MessageHandler {
         }
 
         if (threadId == 0) {
-            if (!((guild.canPostThreads().state == 0)
-                    || (guild.canPostThreads().state == 1 && member != null)
-                    || (guild.canPostThreads().state == 2 && member != null && (member.getRank().type < GuildRank.MEMBER.type))
-                    || (guild.canPostThreads().state == 3 && guild.getOwnerId() == this.client.getHabbo().getHabboInfo().getId())
-                    || isStaff)) {
+            if (!access.postThreads) {
                 this.client.sendResponse(new ConnectionErrorComposer(403));
                 return;
             }
@@ -83,16 +75,12 @@ public class GuildForumPostThreadEvent extends MessageHandler {
         }
 
         // Fix audit: niente risposte su thread bloccati o nascosti (salvo staff).
-        if ((thread.isLocked() || thread.getState() != com.eu.habbo.habbohotel.guilds.forums.ForumThreadState.OPEN) && !isStaff) {
+        if ((thread.isLocked() || thread.getState().isHidden()) && !access.staff) {
             this.client.sendResponse(new ConnectionErrorComposer(403));
             return;
         }
 
-        if (!((guild.canPostMessages().state == 0)
-                || (guild.canPostMessages().state == 1 && member != null)
-                || (guild.canPostMessages().state == 2 && member != null && (member.getRank().type < GuildRank.MEMBER.type))
-                || (guild.canPostMessages().state == 3 && guild.getOwnerId() == this.client.getHabbo().getHabboInfo().getId())
-                || isStaff)) {
+        if (!access.postMessages) {
             this.client.sendResponse(new ConnectionErrorComposer(403));
             return;
         }

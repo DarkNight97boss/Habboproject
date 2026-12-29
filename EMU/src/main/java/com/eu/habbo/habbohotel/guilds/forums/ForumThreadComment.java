@@ -172,6 +172,11 @@ public class ForumThreadComment implements Runnable, ISerialize {
 
     @Override
     public void serialize(ServerMessage message) {
+        this.serialize(message, true);
+    }
+
+    /** @param showHidden false per chi non modera: di un messaggio nascosto parte solo lo stato. */
+    public void serialize(ServerMessage message, boolean showHidden) {
 
         HabboInfo habbo = Emulator.getGameEnvironment().getHabboManager().getHabboInfo(this.userId);
         HabboInfo admin = Emulator.getGameEnvironment().getHabboManager().getHabboInfo(this.adminId);
@@ -182,7 +187,7 @@ public class ForumThreadComment implements Runnable, ISerialize {
         message.appendString(habbo != null ? habbo.getUsername() : "");
         message.appendString(habbo != null ? habbo.getLook() : "");
         message.appendInt(Emulator.getIntUnixTimestamp() - this.createdAt);
-        message.appendString(this.message);
+        message.appendString(this.state.isHidden() && !showHidden ? "" : this.message);
         message.appendByte(this.state.getStateId());
         message.appendInt(this.adminId);
         message.appendString(admin != null ? admin.getUsername() : "");

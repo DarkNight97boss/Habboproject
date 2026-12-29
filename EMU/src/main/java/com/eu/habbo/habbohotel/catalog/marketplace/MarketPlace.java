@@ -248,6 +248,12 @@ public class MarketPlace {
 
 
     public static void buyItem(int offerId, GameClient client) {
+        // Il mercatino sposta oggetti e crediti come uno scambio: il blocco scambi vale anche qui.
+        if (!client.getHabbo().getHabboStats().allowTrade()) {
+            client.sendResponse(new MarketplaceBuyErrorComposer(MarketplaceBuyErrorComposer.SOLD_OUT, 0, offerId, 0));
+            return;
+        }
+
         // Fix audit (H3): serializza gli acquisti per utente (stesso flag del catalogo):
         // check saldo e addebito non erano atomici → acquisti concorrenti pagavano una volta.
         com.eu.habbo.habbohotel.users.HabboStats stats = client.getHabbo().getHabboStats();
@@ -258,6 +264,8 @@ public class MarketPlace {
             }
             stats.isPurchasingFurniture = true;
         }
+        com.eu.habbo.habbohotel.users.CurrencyCharge charge = null;
+        boolean sold = false;
         try {
         RequestOffersEvent.cachedResults.clear();
         try (Connection connection = Emulator.getDatabase().getDataSource().getConnection()) {
@@ -285,6 +293,15 @@ public class MarketPlace {
                                             return;
                                         }
 
+                                        event.price = calculateCommision(event.price);
+                                        charge = MARKETPLACE_CURRENCY == 0
+                                                ? client.getHabbo().charge(event.price, 0, 0)
+                                                : client.getHabbo().charge(0, MARKETPLACE_CURRENCY, event.price);
+                                        if (charge == null) {
+                                            client.sendResponse(new MarketplaceBuyErrorComposer(MarketplaceBuyErrorComposer.NOT_ENOUGH_CREDITS, 0, offerId, event.price));
+                                            return;
+                                        }
+
                                         try (PreparedStatement updateOffer = connection.prepareStatement("UPDATE marketplace_items SET state = 2, sold_timestamp = ? WHERE id = ? AND state = 1")) {
                                             updateOffer.setInt(1, Emulator.getIntUnixTimestamp());
                                             updateOffer.setInt(2, offerId);
@@ -294,19 +311,13 @@ public class MarketPlace {
                                                 return;
                                             }
                                         }
-                                        event.price = calculateCommision(event.price);
+                                        sold = true;
 
                                         item.setUserId(client.getHabbo().getHabboInfo().getId());
                                         item.needsUpdate(true);
                                         Emulator.getThreading().run(item);
 
                                         client.getHabbo().getInventory().getItemsComponent().addItem(item);
-
-                                        if (MARKETPLACE_CURRENCY == 0) {
-                                            client.getHabbo().giveCredits(-event.price);
-                                        } else {
-                                            client.getHabbo().givePoints(MARKETPLACE_CURRENCY, -event.price);
-                                        }
 
                                         client.sendResponse(new AddHabboItemComposer(item));
                                         client.sendResponse(new InventoryRefreshComposer());
@@ -326,6 +337,7 @@ public class MarketPlace {
             LOGGER.error("Eccezione SQL intercettata", e);
         }
             } finally {
+            if (!sold) client.getHabbo().refund(charge);
             stats.isPurchasingFurniture = false;
         }
 }
@@ -363,6 +375,9 @@ public class MarketPlace {
             return false;
 
         if (!item.getBaseItem().allowMarketplace() || price < 0)
+            return false;
+
+        if (!client.getHabbo().getHabboStats().allowTrade())
             return false;
 
         MarketPlaceItemOfferedEvent event = new MarketPlaceItemOfferedEvent(client.getHabbo(), item, price);

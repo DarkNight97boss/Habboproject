@@ -401,6 +401,11 @@ public class ForumThread implements Runnable, ISerialize {
 
     @Override
     public void serialize(ServerMessage message) {
+        this.serialize(message, true);
+    }
+
+    /** @param showHidden false per chi non modera: di un thread nascosto non parte l'oggetto. */
+    public void serialize(ServerMessage message, boolean showHidden) {
         Habbo opener = Emulator.getGameEnvironment().getHabboManager().getHabbo(this.openerId);
         Habbo admin = Emulator.getGameEnvironment().getHabboManager().getHabbo(this.adminId);
 
@@ -428,7 +433,7 @@ public class ForumThread implements Runnable, ISerialize {
         message.appendInt(this.threadId);
         message.appendInt(this.openerId);
         message.appendString(opener != null ? opener.getHabboInfo().getUsername() : "");
-        message.appendString(this.subject);
+        message.appendString(this.state.isHidden() && !showHidden ? "" : this.subject);
         message.appendBoolean(this.pinned);
         message.appendBoolean(this.locked);
         message.appendInt(nowTimestamp - this.createdAt);

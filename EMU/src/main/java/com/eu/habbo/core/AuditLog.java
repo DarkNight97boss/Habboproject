@@ -23,6 +23,12 @@ import java.sql.ResultSet;
  * implementation) is recomputable by anyone with the row contents, so the same DB
  * compromise could rewrite history undetected — defeating the chain's purpose.
  *
+ * Rows are signed with the v2 encoding ({@link #encodeV2}): every column is covered,
+ * actor_name included, and each field is length-prefixed so that moving a separator from
+ * one column to the next changes the signature. Rows written before v2 used
+ * {@code timestamp|actorId|action|target|detail|prev}: they still verify, but only up to
+ * the first v2 row; after it a legacy signature counts as tampering.
+ *
  * Writes are serialized to keep the chain consistent.
  *
  * Usage: AuditLog.record(actorId, actorName, "GIVE_CREDITS", "user:42", "amount=1000");
@@ -46,6 +52,9 @@ public final class AuditLog {
         if (detail == null) detail = "";
         if (detail.length() > 512) detail = detail.substring(0, 512);
         if (target.length() > 128) target = target.substring(0, 128);
+        // Same limits as the columns: what is signed must be exactly what is stored.
+        if (action.length() > 64) action = action.substring(0, 64);
+        if (actorName.length() > 64) actorName = actorName.substring(0, 64);
 
         synchronized (LOCK) {
             try (Connection connection = Emulator.getDatabase().getDataSource().getConnection()) {
@@ -58,7 +67,7 @@ public final class AuditLog {
                 }
 
                 int timestamp = Emulator.getIntUnixTimestamp();
-                String hash = sign(timestamp + "|" + actorId + "|" + action + "|" + target + "|" + detail + "|" + prev);
+                String hash = sign(encodeV2(timestamp, actorId, actorName, action, target, detail, prev));
 
                 try (PreparedStatement ps = connection.prepareStatement(
                         "INSERT INTO audit_log (timestamp, actor_id, actor_name, action, target, detail, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")) {
@@ -103,12 +112,13 @@ public final class AuditLog {
         int batchSize = Math.max(100, Emulator.getConfig().getInt("audit.verify.batch_size", 5000));
         String expectedPrev = "";
         long lastId = 0;
+        boolean v2Seen = false;
         while (true) {
             long batchTerminator;
             synchronized (LOCK) {
                 batchTerminator = -1;
                 try (Connection connection = Emulator.getDatabase().getDataSource().getConnection();
-                     PreparedStatement ps = connection.prepareStatement("SELECT id, timestamp, actor_id, action, target, detail, prev_hash, hash FROM audit_log WHERE id > ? ORDER BY id ASC LIMIT ?")) {
+                     PreparedStatement ps = connection.prepareStatement("SELECT id, timestamp, actor_id, actor_name, action, target, detail, prev_hash, hash FROM audit_log WHERE id > ? ORDER BY id ASC LIMIT ?")) {
                     ps.setLong(1, lastId);
                     ps.setInt(2, batchSize);
                     try (ResultSet rs = ps.executeQuery()) {
@@ -117,10 +127,13 @@ public final class AuditLog {
                             seen++;
                             String prev = rs.getString("prev_hash");
                             String stored = rs.getString("hash");
-                            String recomputed = sign(rs.getInt("timestamp") + "|" + rs.getInt("actor_id") + "|" + rs.getString("action") + "|" + rs.getString("target") + "|" + rs.getString("detail") + "|" + prev);
-                            if (!expectedPrev.equals(prev) || !recomputed.equals(stored)) {
+                            int version = signatureVersion(resolveSigningKey(), stored,
+                                    rs.getInt("timestamp"), rs.getInt("actor_id"), rs.getString("actor_name"),
+                                    rs.getString("action"), rs.getString("target"), rs.getString("detail"), prev);
+                            if (!expectedPrev.equals(prev) || version == 0 || (v2Seen && version < 2)) {
                                 return rs.getLong("id");
                             }
+                            v2Seen |= version == 2;
                             expectedPrev = stored;
                             lastId = rs.getLong("id");
                         }
@@ -136,6 +149,25 @@ public final class AuditLog {
             }
             // else loop; lock released between batches so writers can interleave.
         }
+    }
+
+    /** Unambiguous encoding of a whole row: each field is written as {@code <length>:<value>}. */
+    static String encodeV2(int timestamp, int actorId, String actorName, String action, String target, String detail, String prev) {
+        StringBuilder sb = new StringBuilder("v2|").append(timestamp).append('|').append(actorId);
+        for (String field : new String[]{actorName, action, target, detail, prev}) {
+            String value = field == null ? "" : field;
+            sb.append('|').append(value.length()).append(':').append(value);
+        }
+        return sb.toString();
+    }
+
+    /** Which encoding {@code stored} was produced with: 2, 1 (legacy) or 0 when neither matches. */
+    static int signatureVersion(SecretKeySpec key, String stored, int timestamp, int actorId, String actorName,
+                                String action, String target, String detail, String prev) {
+        if (stored == null || stored.isEmpty()) return 0;
+        if (stored.equals(signWithKey(encodeV2(timestamp, actorId, actorName, action, target, detail, prev), key))) return 2;
+        if (stored.equals(signWithKey(timestamp + "|" + actorId + "|" + action + "|" + target + "|" + detail + "|" + prev, key))) return 1;
+        return 0;
     }
 
     private static SecretKeySpec resolveSigningKey() {

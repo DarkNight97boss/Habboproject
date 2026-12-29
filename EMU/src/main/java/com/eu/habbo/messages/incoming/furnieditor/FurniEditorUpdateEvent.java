@@ -120,6 +120,28 @@ public class FurniEditorUpdateEvent extends MessageHandler {
             return;
         }
 
+        // Il nome decide il valore: CF_1000 si riscatta per 1000 crediti. Rinominare un arredo
+        // da o verso quei prefissi equivale a creare valuta, quindi serve anche il permesso di darla.
+        String oldName = null;
+        Item current = Emulator.getGameEnvironment().getItemManager().getItem(id);
+        if (current != null) oldName = current.getName();
+        String newName = null;
+        int nameIndex = setFragments.indexOf("item_name = ?");
+        if (nameIndex >= 0) newName = String.valueOf(params.get(nameIndex));
+        if (newName != null && !newName.equals(oldName)
+                && (isCurrencyName(oldName) || isCurrencyName(newName))
+                && !this.client.getHabbo().hasPermission("cmd_credits")) {
+            AuditLog.record(
+                    this.client.getHabbo().getHabboInfo().getId(),
+                    this.client.getHabbo().getHabboInfo().getUsername(),
+                    "FURNI_EDITOR_DENIED",
+                    "items_base:" + id,
+                    "item_name " + oldName + " -> " + newName
+            );
+            reply(false, "Currency furni names need the credits permission", id);
+            return;
+        }
+
         String sql = "UPDATE items_base SET " + String.join(", ", setFragments) + " WHERE id = ?";
 
         int affected;
@@ -152,10 +174,27 @@ public class FurniEditorUpdateEvent extends MessageHandler {
                 this.client.getHabbo().getHabboInfo().getUsername(),
                 "FURNI_EDITOR_UPDATE",
                 "items_base:" + id,
-                "fields=" + String.join(",", obj.keySet())
+                (newName != null && !newName.equals(oldName) ? "item_name " + oldName + " -> " + newName + " " : "")
+                        + "set=" + describe(setFragments, params)
         );
 
         reply(true, "Updated", id);
+    }
+
+    /** Arredi riscattabili (vedi RedeemItemEvent, RedeemCommand, RoomTrade): l'importo sta nel nome. */
+    static boolean isCurrencyName(String name) {
+        if (name == null) return false;
+        String n = name.trim().toUpperCase(java.util.Locale.ROOT);
+        return n.startsWith("CF_") || n.startsWith("CFC_") || n.startsWith("PF_") || n.startsWith("DF_");
+    }
+
+    private static String describe(List<String> fragments, List<Object> params) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < fragments.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(fragments.get(i).replace(" = ?", "=")).append(params.get(i));
+        }
+        return sb.toString();
     }
 
     /**

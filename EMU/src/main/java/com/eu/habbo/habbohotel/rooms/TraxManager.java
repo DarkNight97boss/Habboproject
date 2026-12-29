@@ -256,6 +256,9 @@ public class TraxManager implements Disposable {
 
         if (track != null)
         {
+            // Presa atomica: il disco non può stare insieme nel jukebox e in uno scambio.
+            if (habbo.getInventory().getItemsComponent().getAndClaim(musicDisc.getId()) == null) return;
+
             this.totalLength += track.getLength();
             this.songs.add(musicDisc);
 
@@ -274,7 +277,6 @@ public class TraxManager implements Disposable {
             musicDisc.needsUpdate(true);
             Emulator.getThreading().run(musicDisc);
 
-            habbo.getInventory().getItemsComponent().removeHabboItem(musicDisc);
             habbo.getClient().sendResponse(new RemoveHabboItemComposer(musicDisc.getGiftAdjustedId()));
         }
 

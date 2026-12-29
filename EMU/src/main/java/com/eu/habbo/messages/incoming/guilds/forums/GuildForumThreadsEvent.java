@@ -1,5 +1,8 @@
 package com.eu.habbo.messages.incoming.guilds.forums;
 
+import com.eu.habbo.messages.outgoing.generic.alerts.BubbleAlertKeys;
+import com.eu.habbo.messages.outgoing.generic.alerts.BubbleAlertComposer;
+import com.eu.habbo.habbohotel.guilds.forums.ForumAccess;
 import com.eu.habbo.Emulator;
 import com.eu.habbo.habbohotel.guilds.Guild;
 import com.eu.habbo.messages.incoming.MessageHandler;
@@ -26,6 +29,13 @@ public class GuildForumThreadsEvent extends MessageHandler {
         }
 
         this.client.sendResponse(new GuildForumDataComposer(guild, this.client.getHabbo()));
-        this.client.sendResponse(new GuildForumThreadsComposer(guild, index));
+
+        ForumAccess access = ForumAccess.of(guild, this.client.getHabbo());
+        if (!access.read) {
+            this.client.sendResponse(new BubbleAlertComposer(BubbleAlertKeys.FORUMS_ACCESS_DENIED.key).compose());
+            return;
+        }
+
+        this.client.sendResponse(new GuildForumThreadsComposer(guild, index, access.moderate));
     }
 }

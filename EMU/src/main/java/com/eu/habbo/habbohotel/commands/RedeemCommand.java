@@ -18,6 +18,11 @@ public class RedeemCommand extends Command {
         super("cmd_redeem", Emulator.getTexts().getValue("commands.keys.cmd_redeem").split(";"));
     }
 
+    /** Il nome contiene un importo leggibile; altrimenti l'oggetto resta in inventario. */
+    static boolean isRedeemable(String name) {
+        return name.matches("(CF|CFC|PF)_[0-9]{1,9}(_.*)?|DF_[0-9]{1,9}_[0-9]{1,9}(_.*)?|CF_diamond_[0-9]{1,9}(_.*)?");
+    }
+
     @Override
     public boolean handle(final GameClient gameClient, String[] params) throws Exception {
         if (gameClient.getHabbo().getHabboInfo().getCurrentRoom().getActiveTradeForHabbo(gameClient.getHabbo()) != null)
@@ -32,6 +37,10 @@ public class RedeemCommand extends Command {
         for (HabboItem item : gameClient.getHabbo().getInventory().getItemsComponent().getItemsAsValueCollection()) {
             if (item.getBaseItem().getName().startsWith("CF_") || item.getBaseItem().getName().startsWith("CFC_") || item.getBaseItem().getName().startsWith("DF_") || item.getBaseItem().getName().startsWith("PF_")) {
                 if (item.getUserId() == gameClient.getHabbo().getHabboInfo().getId()) {
+                    if (!isRedeemable(item.getBaseItem().getName())) continue;
+                    // Presa atomica prima di contare il valore: due :redeem in parallelo, o uno
+                    // scambio in corso, non possono incassare lo stesso oggetto due volte.
+                    if (gameClient.getHabbo().getInventory().getItemsComponent().getAndClaim(item.getId()) == null) continue;
                     items.add(item);
                     if ((item.getBaseItem().getName().startsWith("CF_") || item.getBaseItem().getName().startsWith("CFC_")) && !item.getBaseItem().getName().contains("_diamond_")) {
                         try {
@@ -68,7 +77,6 @@ public class RedeemCommand extends Command {
 
         TIntObjectHashMap<HabboItem> deleted = new TIntObjectHashMap<>();
         for (HabboItem item : items) {
-            gameClient.getHabbo().getInventory().getItemsComponent().removeHabboItem(item);
             deleted.put(item.getId(), item);
         }
 

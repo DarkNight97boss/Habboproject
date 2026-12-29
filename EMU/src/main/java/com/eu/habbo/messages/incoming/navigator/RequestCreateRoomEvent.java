@@ -16,8 +16,9 @@ public class RequestCreateRoomEvent extends MessageHandler {
 
     @Override
     public void handle() throws Exception {
-        String name = this.packet.readString();
-        String description = this.packet.readString();
+        // Come RoomSettingsSaveEvent: niente markup nei nomi, finiscono in alert e log staff.
+        String name = this.packet.readString().replace("<", "").replace(">", "");
+        String description = this.packet.readString().replace("<", "").replace(">", "");
         String modelName = this.packet.readString();
         int categoryId = this.packet.readInt();
         int maxUsers = this.packet.readInt();

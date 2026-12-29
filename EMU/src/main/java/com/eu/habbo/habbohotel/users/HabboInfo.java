@@ -48,6 +48,8 @@ public class HabboInfo implements Runnable {
     private RideablePet riding;
     private Class<? extends Game> currentGame;
     private TIntIntHashMap currencies;
+    /** Protegge credits e currencies: ogni lettura seguita da scrittura passa di qui. */
+    private final Object currencyLock = new Object();
     private GamePlayer gamePlayer;
     private int photoRoomId;
     private int photoTimestamp;
@@ -110,7 +112,11 @@ public class HabboInfo implements Runnable {
 
     private void saveCurrencies() {
         try (Connection connection = Emulator.getDatabase().getDataSource().getConnection(); PreparedStatement statement = connection.prepareStatement("INSERT INTO users_currency (user_id, type, amount) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE amount = ?")) {
-            this.currencies.forEachEntry(new TIntIntProcedure() {
+            TIntIntHashMap snapshot;
+            synchronized (this.currencyLock) {
+                snapshot = new TIntIntHashMap(this.currencies);
+            }
+            snapshot.forEachEntry(new TIntIntProcedure() {
                 @Override
                 public boolean execute(int a, int b) {
                     try {
@@ -146,8 +152,17 @@ public class HabboInfo implements Runnable {
         }
     }
 
+    /** Tetto alle ricerche salvate: ogni voce è una riga persistente e torna intera a ogni aggiunta. */
+    public static final int MAX_SAVED_SEARCHES = 50;
+
     public void addSavedSearch(NavigatorSavedSearch search) {
-        this.savedSearches.add(search);
+        synchronized (this.savedSearches) {
+            if (this.savedSearches.size() >= MAX_SAVED_SEARCHES) return;
+            for (NavigatorSavedSearch saved : this.savedSearches) {
+                if (saved.getSearchCode().equals(search.getSearchCode()) && java.util.Objects.equals(saved.getFilter(), search.getFilter())) return;
+            }
+            this.savedSearches.add(search);
+        }
 
         try (Connection connection = Emulator.getDatabase().getDataSource().getConnection(); PreparedStatement statement = connection.prepareStatement("INSERT INTO users_saved_searches (search_code, filter, user_id) VALUES (?, ?, ?)", Statement.RETURN_GENERATED_KEYS)) {
             statement.setString(1, search.getSearchCode());
@@ -233,7 +248,9 @@ public class HabboInfo implements Runnable {
     }
 
     public int getCurrencyAmount(int type) {
-        return this.currencies.get(type);
+        synchronized (this.currencyLock) {
+            return this.currencies.get(type);
+        }
     }
 
     public TIntIntHashMap getCurrencies() {
@@ -241,13 +258,16 @@ public class HabboInfo implements Runnable {
     }
 
     public void addCurrencyAmount(int type, int amount) {
-        long total = (long) this.currencies.get(type) + amount;
-        this.currencies.put(type, (int) Math.max(0L, Math.min(total, Integer.MAX_VALUE))); // clamp: no overflow / negative
+        synchronized (this.currencyLock) {
+            this.currencies.put(type, clamp((long) this.currencies.get(type) + amount)); // clamp: no overflow / negative
+        }
         this.run();
     }
 
     public void setCurrencyAmount(int type, int amount) {
-        this.currencies.put(type, amount);
+        synchronized (this.currencyLock) {
+            this.currencies.put(type, amount);
+        }
         this.run();
     }
 
@@ -347,14 +367,48 @@ public class HabboInfo implements Runnable {
     }
 
     public void setCredits(int credits) {
-        this.credits = credits;
+        synchronized (this.currencyLock) {
+            this.credits = credits;
+        }
         this.run();
     }
 
     public void addCredits(int credits) {
-        long total = (long) this.credits + credits;
-        this.credits = (int) Math.max(0L, Math.min(total, Integer.MAX_VALUE)); // clamp: no overflow / negative
+        synchronized (this.currencyLock) {
+            this.credits = clamp((long) this.credits + credits); // clamp: no overflow / negative
+        }
         this.run();
+    }
+
+    private static int clamp(long total) {
+        return (int) Math.max(0L, Math.min(total, Integer.MAX_VALUE));
+    }
+
+    /**
+     * Scala crediti e punti insieme, o niente. Controllo del saldo e addebito sono un'unica
+     * operazione: con controllo e {@code giveCredits(-prezzo)} separati, due acquisti paralleli
+     * passavano entrambi e il secondo addebito si fermava a zero (merce gratis).
+     *
+     * @return false se il saldo non basta; in quel caso non cambia nulla
+     */
+    public boolean tryDebit(int credits, int pointsType, int points) {
+        synchronized (this.currencyLock) {
+            if (!debit(this.currencies, this.credits, credits, pointsType, points)) return false;
+            this.credits -= credits;
+        }
+        this.run();
+        return true;
+    }
+
+    /** Parte pura di {@link #tryDebit}: verifica entrambi i saldi e, se bastano, scala i punti. */
+    static boolean debit(TIntIntHashMap currencies, int balance, int credits, int pointsType, int points) {
+        if (credits < 0 || points < 0 || balance < credits) return false;
+        if (points > 0) {
+            int current = currencies.get(pointsType);
+            if (current < points) return false;
+            currencies.put(pointsType, current - points);
+        }
+        return true;
     }
 
     public int getPixels() {

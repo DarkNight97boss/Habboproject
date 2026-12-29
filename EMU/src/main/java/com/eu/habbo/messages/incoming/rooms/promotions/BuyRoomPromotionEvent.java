@@ -3,7 +3,6 @@ package com.eu.habbo.messages.incoming.rooms.promotions;
 import com.eu.habbo.Emulator;
 import com.eu.habbo.habbohotel.catalog.CatalogItem;
 import com.eu.habbo.habbohotel.catalog.CatalogPage;
-import com.eu.habbo.habbohotel.permissions.Permission;
 import com.eu.habbo.habbohotel.rooms.Room;
 import com.eu.habbo.habbohotel.rooms.RoomRightLevels;
 import com.eu.habbo.messages.incoming.MessageHandler;
@@ -55,11 +54,9 @@ public class BuyRoomPromotionEvent extends MessageHandler {
             // Pay FIRST, then apply promotion. This way, if any spending step is
             // bypassed (perm), the promo still applies, but we never apply a promo
             // without having charged the user.
-            if (!this.client.getHabbo().hasPermission(Permission.ACC_INFINITE_CREDITS)) {
-                this.client.getHabbo().giveCredits(-item.getCredits());
-            }
-            if (!this.client.getHabbo().hasPermission(Permission.ACC_INFINITE_POINTS)) {
-                this.client.getHabbo().givePoints(item.getPointsType(), -item.getPoints());
+            if (this.client.getHabbo().chargeUnlessExempt(item.getCredits(), item.getPointsType(), item.getPoints()) == null) {
+                this.client.sendResponse(new AlertPurchaseFailedComposer(AlertPurchaseFailedComposer.SERVER_ERROR));
+                return;
             }
 
             if (room.isPromoted()) {

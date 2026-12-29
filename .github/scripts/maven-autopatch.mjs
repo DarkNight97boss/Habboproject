@@ -56,7 +56,7 @@ export function isUpgrade(from, to)
     return false;
 }
 
-const path = name => name.replace(':', '/').replace(/^[^/]+/, g => g.replaceAll('.', '/'));
+const path = name => { const [group, artifact] = name.split(':'); return `${group.replaceAll('.', '/')}/${artifact}`; };
 
 async function published(name, version)
 {

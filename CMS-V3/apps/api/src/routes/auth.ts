@@ -9,7 +9,7 @@ import { makeRateLimit } from '../middleware/rate-limit.js';
 import { isArgon2Hash, isPasswordPwned, hashPassword, verifyPassword, timingSafeDummyVerify } from '../security/password.js';
 import { htmlAttr, jsStringLiteral } from '../security/html.js';
 import { signAccessToken, signRefreshToken, verifyRefreshToken, verifyAccessToken } from '../security/jwt.js';
-import { isAccountLocked, registerLoginFailure, clearLoginFailures, denylistAccessToken } from '../security/redis.js';
+import { isAccountLocked, reserveLoginAttempt, clearLoginFailures, denylistAccessToken } from '../security/redis.js';
 import { emitActivity } from '../services/activity.js';
 
 const auth = new Hono();
@@ -110,15 +110,16 @@ auth.post(
         const ip = clientIP(c);
         const ua = c.req.header('user-agent') ?? '';
 
-        // Lockout per-account (Redis): dopo troppi fallimenti su QUESTO username
+        // Lockout per-account: dopo troppi fallimenti su QUESTO username
         // blocchiamo PRIMA di toccare DB/bcrypt. Chiude l'attacco distribuito
         // (molti IP, un solo account) che il rate-limit per-IP non intercetta.
-        // Fail-open: Redis assente => nessun blocco (comportamento storico).
-        if(await isAccountLocked(parsed.data.username))
+        // Redis assente => conteggio in memoria (vedi security/redis.ts).
+        const locked = async (userId: number | null) =>
         {
-            await logAudit(null, 'auth.login.locked', ip, ua, { username: parsed.data.username });
+            await logAudit(userId, 'auth.login.locked', ip, ua, { username: parsed.data.username });
             return c.json({ error: 'account_locked', message: 'Troppi tentativi falliti. Riprova tra qualche minuto.' }, 429);
-        }
+        };
+        if(await isAccountLocked(parsed.data.username)) return await locked(null);
 
         // Cerca l'utente nella tabella `users` del vecchio CMS.
         const rows = await dbQuery<{ id: number; username: string; password: string; rank: number; mail: string }>(
@@ -128,8 +129,10 @@ auth.post(
         const u = rows[0];
         if(!u)
         {
+            // Stesso conteggio anche per username inesistenti: un comportamento
+            // diverso rivelerebbe quali account esistono.
+            if(!(await reserveLoginAttempt(parsed.data.username))) return await locked(null);
             await logAudit(null, 'auth.login.failed.no_user', ip, ua, { username: parsed.data.username });
-            await registerLoginFailure(parsed.data.username);
             // Timing-safe: facciamo comunque un verify dummy per evitare timing oracle.
             await timingSafeDummyVerify(parsed.data.password);
             return c.json({ error: 'invalid_credentials' }, 401);
@@ -137,18 +140,14 @@ auth.post(
 
         // Fix audit: il lockout usa lo username CANONICO dal DB, così varianti
         // equivalenti per collation (case/accenti) non lo aggirano.
-        if(u.username !== parsed.data.username && await isAccountLocked(u.username))
-        {
-            await logAudit(u.id, 'auth.login.locked', ip, ua);
-            return c.json({ error: 'account_locked', message: 'Troppi tentativi falliti. Riprova tra qualche minuto.' }, 429);
-        }
+        if(!(await reserveLoginAttempt(u.username))) return await locked(u.id);
         const ok = await verifyPassword(u.password, parsed.data.password);
         if(!ok)
         {
             await logAudit(u.id, 'auth.login.failed.bad_password', ip, ua);
-            await registerLoginFailure(u.username); // canonico (collation-insensitive)
             return c.json({ error: 'invalid_credentials' }, 401);
         }
+        await clearLoginFailures(u.username);
 
         // Ban-check (P1.5 security audit): un utente bannato in-game NON deve poter
         // autenticare sul CMS, altrimenti continua a incassare crediti reali via
@@ -190,7 +189,6 @@ auth.post(
         );
 
         await logAudit(u.id, 'auth.login.success', ip, ua);
-        await clearLoginFailures(u.username);
 
         // Set cookie httpOnly per refresh + cookie access (più breve).
         c.header('Set-Cookie', `cms_v3_access=${access.token}; ${cookieOpts(env.JWT_ACCESS_TTL_SECONDS)}`, { append: true });

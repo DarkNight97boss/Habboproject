@@ -1,3 +1,5 @@
+import { isIPv6 } from 'node:net';
+
 /**
  * IP del client canonico dietro Cloudflare + nginx.
  *
@@ -27,4 +29,29 @@ export function clientIp(req: Request): string
         if(parts.length) return parts[parts.length - 1]!;
     }
     return 'unknown';
+}
+
+/**
+ * Forma canonica dell'IP da usare come CHIAVE di rate-limit (non per i log).
+ * Un singolo host IPv6 dispone di norma di un'intera /64: chiavando sull'indirizzo
+ * completo basta cambiarlo a ogni richiesta per avere un contatore nuovo. Quindi
+ * IPv6 -> prefisso /64, IPv4-mapped (::ffff:a.b.c.d) -> IPv4.
+ */
+export function rateLimitIp(ip: string): string
+{
+    const s = ip.trim().toLowerCase().split('%')[0]!;
+    if(!isIPv6(s)) return s;
+
+    // URL normalizza ogni grafia (zeri, maiuscole, coda IPv4) in esadecimale compresso.
+    const [head = '', tail = ''] = new URL(`http://[${s}]/`).hostname.slice(1, -1).split('::');
+    const h = head ? head.split(':') : [];
+    const t = tail ? tail.split(':') : [];
+    const full = [...h, ...Array<string>(8 - h.length - t.length).fill('0'), ...t];
+
+    if(full.slice(0, 5).every(x => x === '0') && full[5] === 'ffff')
+    {
+        const hi = parseInt(full[6]!, 16), lo = parseInt(full[7]!, 16);
+        return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+    }
+    return `${full.slice(0, 4).join(':')}::/64`;
 }

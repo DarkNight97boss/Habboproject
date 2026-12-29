@@ -44,7 +44,7 @@ export function AsteriaLoginPage(): ReactNode
             {
                 const j = await r.json().catch(() => ({ error: 'unknown' }));
                 if(j.error === 'invalid_credentials') setError('Credenziali errate.');
-                else if(j.error === 'account_locked') setError('Account bloccato. Contatta lo staff.');
+                else if(j.error === 'account_locked') setError('Troppi tentativi falliti. Riprova tra 15 minuti.');
                 else if(j.error === 'rate_limited') setError('Troppi tentativi. Riprova fra 1 minuto.');
                 else setError('Errore login.');
                 return;

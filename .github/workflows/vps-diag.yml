@@ -83,6 +83,8 @@ jobs:
           REF_OLD="https://raw.githubusercontent.com/DarkNight97boss/Habboproject/2b99ab879/deploy/nginx-prod.conf"
           curl -fsSL "$REF_URL" -o /tmp/nginx-repo.conf 2>/dev/null && curl -fsSL "$REF_OLD" -o /tmp/nginx-repo-old.conf 2>/dev/null || echo "(raw non raggiungibile)"
           for f in /etc/nginx/sites-enabled/* /etc/nginx/conf.d/*.conf; do [ -f "$f" ] || continue; printf '%s: %s righe, diff vs repo(main)=%s righe, diff vs repo(pre-#210)=%s righe\n' "$f" "$(wc -l < "$f")" "$(diff "$f" /tmp/nginx-repo.conf 2>/dev/null | grep -c '^[<>]')" "$(diff "$f" /tmp/nginx-repo-old.conf 2>/dev/null | grep -c '^[<>]')"; done
+          sec "nginx: real IP dal tunnel (senza 127.0.0.1 tutti i client condividono un solo bucket limit_req)"
+          if sudo nginx -T 2>/dev/null | grep -qE '^\s*set_real_ip_from\s+127\.0\.0\.1;'; then echo "OK: 127.0.0.1 fidato"; else echo "::error::nginx live non fida 127.0.0.1 per il real IP: installare deploy/nginx-cloudflare-realip.conf"; fi
           sec "processi java in esecuzione"
           ps -o pid,user,etimes,rss,args -C java 2>/dev/null | cut -c1-170 || echo "nessun processo java"
           sec "firewall / porte in ascolto (superficie esterna)"

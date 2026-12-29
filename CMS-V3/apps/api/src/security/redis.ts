@@ -182,7 +182,7 @@ class MiniRedis
 export const redis = new MiniRedis();
 
 // ====================================================================
-// Helper di alto livello (tutti FAIL-OPEN: Redis giù => nessun blocco).
+// Helper di alto livello. Deny-list: FAIL-OPEN. Lockout: fallback in memoria.
 // ====================================================================
 
 // Deny-list degli access token (logout / revoca puntuale). Chiude la finestra
@@ -201,23 +201,75 @@ export async function isAccessTokenDenied(jti: string): Promise<boolean>
 // fallimenti (chiude l'attacco distribuito che il rate-limit per-IP non vede).
 // Griefing mitigato: servono LOCK_THRESHOLD fallimenti (il per-IP limita quanti
 // ne può fare una singola sorgente) e il lock dura poco.
+//
+// A differenza della deny-list NON è fail-open: senza Redis il conteggio passa a
+// una mappa in memoria di processo. Con Redis assente era l'unico controllo legato
+// all'account, e ruotando IP i tentativi erano illimitati (audit 2026-12).
 const LOCK_THRESHOLD = 15;
 const LOCK_WINDOW_SEC = 900;
 const LOCK_SEC = 900;
 
+interface LocalFailures { count: number; windowEnds: number; lockedUntil: number }
+const localFailures = new Map<string, LocalFailures>();
+const LOCAL_MAX_ENTRIES = 100_000; // tetto di memoria se qualcuno prova username a caso
+
+function localLocked(u: string): boolean
+{
+    return (localFailures.get(u)?.lockedUntil ?? 0) > Date.now();
+}
+
+function localReserve(u: string): boolean
+{
+    const now = Date.now();
+    let e = localFailures.get(u);
+    if(e && e.lockedUntil > now) return false;
+    if(!e || e.windowEnds <= now)
+    {
+        if(!e && localFailures.size >= LOCAL_MAX_ENTRIES)
+        {
+            const oldest = localFailures.keys().next().value;
+            if(oldest !== undefined) localFailures.delete(oldest);
+        }
+        e = { count: 0, windowEnds: now + LOCK_WINDOW_SEC * 1000, lockedUntil: 0 };
+        localFailures.set(u, e);
+    }
+    e.count++;
+    if(e.count >= LOCK_THRESHOLD) e.lockedUntil = now + LOCK_SEC * 1000;
+    return true;
+}
+
+setInterval(() =>
+{
+    const now = Date.now();
+    for(const [u, e] of localFailures) if(e.windowEnds <= now && e.lockedUntil <= now) localFailures.delete(u);
+}, 60_000).unref();
+
 export async function isAccountLocked(username: string): Promise<boolean>
 {
-    return (await redis.exists(`lock:${username.toLowerCase()}`)) === true;
+    const u = username.toLowerCase();
+    return localLocked(u) || (await redis.exists(`lock:${u}`)) === true;
 }
-export async function registerLoginFailure(username: string): Promise<void>
+
+/**
+ * Prenota un tentativo di login PRIMA della verifica password; false = account
+ * bloccato, non verificare. Si conta prima e si azzera al successo: contando solo
+ * a fallimento avvenuto, N richieste parallele passerebbero tutte il controllo
+ * mentre bcrypt è ancora in corso.
+ */
+export async function reserveLoginAttempt(username: string): Promise<boolean>
 {
     const u = username.toLowerCase();
+    if(await isAccountLocked(u)) return false;
     const n = await redis.incrWindow(`fail:${u}`, LOCK_WINDOW_SEC);
-    if(typeof n === 'number' && n >= LOCK_THRESHOLD) await redis.setex(`lock:${u}`, LOCK_SEC, '1');
+    if(typeof n !== 'number') return localReserve(u);
+    if(n >= LOCK_THRESHOLD) await redis.setex(`lock:${u}`, LOCK_SEC, '1');
+    return n <= LOCK_THRESHOLD;
 }
+
 export async function clearLoginFailures(username: string): Promise<void>
 {
     const u = username.toLowerCase();
+    localFailures.delete(u);
     await redis.del(`fail:${u}`);
     await redis.del(`lock:${u}`);
 }

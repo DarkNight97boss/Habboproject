@@ -24,7 +24,7 @@
         "pino": "^10.4.0",
         "pino-pretty": "^13.2.0",
         "qrcode": "^1.5.4",
-        "stripe": "^22.6.2",
+        "stripe": "^23.4.0",
         "zod": "^4.6.6"
     },
     "devDependencies": {

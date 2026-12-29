@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { z } from 'zod';
 import { dbExecute, dbQuery } from '../db/pool.js';
 import { requireAuth, requireRank } from '../middleware/auth.js';
@@ -56,10 +57,22 @@ function clientIp(c: { req: { raw: Request } }): string
     return (xff?.split(',')[0]?.trim()) ?? c.req.raw.headers.get('x-real-ip') ?? 'unknown';
 }
 
-async function lookupUserId(username: string): Promise<number | null>
+/**
+ * Risolve il bersaglio di un'azione RCON diretta applicando il tetto di grado:
+ * non si agisce su chi ha rank pari o superiore (stessa regola di PATCH /user e
+ * POST /bans). Su sé stessi resta permesso: non scavalca nessuno.
+ * Ritorna l'id, oppure la Response di errore da restituire così com'è.
+ */
+async function resolveTarget(c: Context, username: string): Promise<number | Response>
 {
-    const rows = await dbQuery<{ id: number }>('SELECT id FROM users WHERE username = ? LIMIT 1', [username]);
-    return rows[0]?.id ?? null;
+    const actor = c.var.user!;
+    const target = (await dbQuery<{ id: number; rank: number }>('SELECT id, rank FROM users WHERE username = ? LIMIT 1', [username]))[0];
+    if(!target) return c.json({ error: 'user_not_found' }, 404);
+    if(Number(target.id) !== Number(actor.sub) && Number(target.rank) >= Number(actor.rank ?? 0))
+    {
+        return c.json({ error: 'target_rank_too_high' }, 403);
+    }
+    return Number(target.id);
 }
 
 function safeParseJson(s: string): unknown
@@ -87,8 +100,8 @@ staff.post('/alert', async c =>
     }).safeParse(body);
     if(!parsed.success) return c.json({ error: 'bad_request' }, 400);
 
-    const userId = await lookupUserId(parsed.data.username);
-    if(!userId) return c.json({ error: 'user_not_found' }, 404);
+    const userId = await resolveTarget(c, parsed.data.username);
+    if(userId instanceof Response) return userId;
 
     const r = await rcon.alertUser(userId, parsed.data.message);
     await logRconAudit(Number(actor.sub), 'rcon.alert', clientIp(c), c.req.header('user-agent') ?? '',
@@ -120,8 +133,8 @@ staff.post('/credits', async c =>
     }).safeParse(body);
     if(!parsed.success) return c.json({ error: 'bad_request' }, 400);
 
-    const userId = await lookupUserId(parsed.data.username);
-    if(!userId) return c.json({ error: 'user_not_found' }, 404);
+    const userId = await resolveTarget(c, parsed.data.username);
+    if(userId instanceof Response) return userId;
 
     const r = await rcon.giveCredits(userId, parsed.data.amount);
     if(parsed.data.alertMessage)
@@ -142,8 +155,8 @@ staff.post('/duckets', async c =>
         amount: z.number().int().min(-1_000_000).max(1_000_000)
     }).safeParse(body);
     if(!parsed.success) return c.json({ error: 'bad_request' }, 400);
-    const userId = await lookupUserId(parsed.data.username);
-    if(!userId) return c.json({ error: 'user_not_found' }, 404);
+    const userId = await resolveTarget(c, parsed.data.username);
+    if(userId instanceof Response) return userId;
     const r = await rcon.giveDuckets(userId, parsed.data.amount);
     await logRconAudit(Number(actor.sub), 'rcon.give_duckets', clientIp(c), c.req.header('user-agent') ?? '',
         { target: parsed.data.username, amount: parsed.data.amount, ok: r.ok });
@@ -159,8 +172,8 @@ staff.post('/diamonds', async c =>
         amount: z.number().int().min(-1_000_000).max(1_000_000)
     }).safeParse(body);
     if(!parsed.success) return c.json({ error: 'bad_request' }, 400);
-    const userId = await lookupUserId(parsed.data.username);
-    if(!userId) return c.json({ error: 'user_not_found' }, 404);
+    const userId = await resolveTarget(c, parsed.data.username);
+    if(userId instanceof Response) return userId;
     const r = await rcon.giveDiamonds(userId, parsed.data.amount);
     await logRconAudit(Number(actor.sub), 'rcon.give_diamonds', clientIp(c), c.req.header('user-agent') ?? '',
         { target: parsed.data.username, amount: parsed.data.amount, ok: r.ok });
@@ -176,8 +189,8 @@ staff.post('/badge', async c =>
         badge: z.string().min(1).max(64)
     }).safeParse(body);
     if(!parsed.success) return c.json({ error: 'bad_request' }, 400);
-    const userId = await lookupUserId(parsed.data.username);
-    if(!userId) return c.json({ error: 'user_not_found' }, 404);
+    const userId = await resolveTarget(c, parsed.data.username);
+    if(userId instanceof Response) return userId;
     const r = await rcon.giveBadge(userId, parsed.data.badge);
     await logRconAudit(Number(actor.sub), 'rcon.give_badge', clientIp(c), c.req.header('user-agent') ?? '',
         { target: parsed.data.username, badge: parsed.data.badge, ok: r.ok });
@@ -190,8 +203,8 @@ staff.post('/disconnect', async c =>
     const body = await c.req.json().catch(() => null);
     const parsed = z.object({ username: z.string().min(1).max(25) }).safeParse(body);
     if(!parsed.success) return c.json({ error: 'bad_request' }, 400);
-    const userId = await lookupUserId(parsed.data.username);
-    if(!userId) return c.json({ error: 'user_not_found' }, 404);
+    const userId = await resolveTarget(c, parsed.data.username);
+    if(userId instanceof Response) return userId;
     const r = await rcon.disconnect(userId);
     await logRconAudit(Number(actor.sub), 'rcon.disconnect', clientIp(c), c.req.header('user-agent') ?? '',
         { target: parsed.data.username, ok: r.ok });
@@ -207,8 +220,8 @@ staff.post('/mute', async c =>
         minutes: z.number().int().min(1).max(60 * 24)
     }).safeParse(body);
     if(!parsed.success) return c.json({ error: 'bad_request' }, 400);
-    const userId = await lookupUserId(parsed.data.username);
-    if(!userId) return c.json({ error: 'user_not_found' }, 404);
+    const userId = await resolveTarget(c, parsed.data.username);
+    if(userId instanceof Response) return userId;
     const r = await rcon.muteUser(userId, parsed.data.minutes);
     await logRconAudit(Number(actor.sub), 'rcon.mute', clientIp(c), c.req.header('user-agent') ?? '',
         { target: parsed.data.username, minutes: parsed.data.minutes, ok: r.ok });
@@ -365,6 +378,11 @@ staff.post('/user/:userId/strike', async c =>
     const body = await c.req.json().catch(() => null);
     const parsed = z.object({ reason: z.string().max(255) }).safeParse(body);
     if(!parsed.success) return c.json({ error: 'bad_request' }, 400);
+
+    // Tetto di grado: niente strike a chi ha rank pari o superiore (né a sé stessi).
+    const target = (await dbQuery<{ rank: number }>('SELECT rank FROM users WHERE id = ? LIMIT 1', [userId]))[0];
+    if(!target) return c.json({ error: 'not_found' }, 404);
+    if(Number(target.rank) >= Number(actor.rank ?? 0)) return c.json({ error: 'target_rank_too_high' }, 403);
 
     // Le colonne `strikes` e `strikereason` sono custom del CMS legacy.
     // Le creiamo se non esistono via cms_v3_strikes per stare sul nostro spazio.

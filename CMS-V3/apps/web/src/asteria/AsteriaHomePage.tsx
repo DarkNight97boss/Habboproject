@@ -106,7 +106,7 @@ function AnonHero(): ReactNode
             {
                 const j = await r.json().catch(() => ({ error: 'unknown' }));
                 if(j.error === 'invalid_credentials') setError('Credenziali errate.');
-                else if(j.error === 'account_locked') setError('Account bloccato.');
+                else if(j.error === 'account_locked') setError('Troppi tentativi falliti. Riprova tra 15 minuti.');
                 else setError('Errore login.');
                 return;
             }

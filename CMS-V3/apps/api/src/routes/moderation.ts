@@ -66,6 +66,17 @@ moderation.get('/shadow-mutes', async c =>
     return c.json({ mutes: rows });
 });
 
+/** True se la mute esistente è stata messa da uno staff di rank superiore: non si toglie né si sovrascrive. */
+async function setBySuperior(userId: number, actorRank: number): Promise<boolean>
+{
+    const row = (await dbQuery<{ crank: number | null }>(
+        `SELECT c.\`rank\` AS crank FROM cms_v3_shadow_mutes s
+           LEFT JOIN users c ON c.id = s.created_by
+          WHERE s.user_id = ? AND (s.until_ts = 0 OR s.until_ts > UNIX_TIMESTAMP()) LIMIT 1`, [userId]
+    ))[0];
+    return Number(row?.crank ?? 0) > actorRank;
+}
+
 const putSchema = z.object({
     minutes: z.number().int().min(0).max(43200).optional(), // 0 = permanente, max 30 giorni
     reason: z.string().max(255).optional()
@@ -90,6 +101,7 @@ moderation.put('/shadow-mutes/:userId', async c =>
     if(!target) return c.json({ error: 'user_not_found' }, 404);
     if(target.id === actorId) return c.json({ error: 'cannot_target_self' }, 400);
     if(Number(target.rank) >= Number(actor.rank)) return c.json({ error: 'target_rank_too_high' }, 403);
+    if(await setBySuperior(target.id, Number(actor.rank))) return c.json({ error: 'rank_too_low' }, 403);
 
     const minutes = parsed.data.minutes ?? 0;
     const reason = parsed.data.reason ?? '';
@@ -126,6 +138,12 @@ moderation.delete('/shadow-mutes/:userId', async c =>
     if(!actor) return c.json({ error: 'unauthorized' }, 401);
     const actorId = Number(actor.sub);
 
+    // Stesso tetto di grado di PUT/POST. Copre anche sé stessi: uno staff mutato
+    // non può togliersi la mute da solo. Utente cancellato (nessuna riga) => rank 0.
+    const target = (await dbQuery<{ rank: number }>('SELECT `rank` FROM users WHERE id = ? LIMIT 1', [userId]))[0];
+    if(Number(target?.rank ?? 0) >= Number(actor.rank)) return c.json({ error: 'target_rank_too_high' }, 403);
+    if(await setBySuperior(userId, Number(actor.rank))) return c.json({ error: 'rank_too_low' }, 403);
+
     const res = await dbExecute('DELETE FROM cms_v3_shadow_mutes WHERE user_id = ?', [userId]);
     await audit(actorId, 'moderation.shadowmute.clear', reqIp(c), c.req.header('user-agent') ?? '', { userId });
     return c.json({ ok: true, deleted: res.affectedRows });
@@ -154,6 +172,7 @@ moderation.post('/shadow-mutes', async c =>
     if(!target) return c.json({ error: 'user_not_found' }, 404);
     if(target.id === actorId) return c.json({ error: 'cannot_target_self' }, 400);
     if(Number(target.rank) >= Number(actor.rank)) return c.json({ error: 'target_rank_too_high' }, 403);
+    if(await setBySuperior(target.id, Number(actor.rank))) return c.json({ error: 'rank_too_low' }, 403);
 
     const minutes = parsed.data.minutes ?? 0;
     const reason = parsed.data.reason ?? '';

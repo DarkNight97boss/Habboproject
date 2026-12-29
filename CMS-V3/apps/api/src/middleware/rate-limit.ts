@@ -1,5 +1,5 @@
 import type { MiddlewareHandler } from 'hono';
-import { clientIp } from '../security/client-ip.js';
+import { clientIp, rateLimitIp } from '../security/client-ip.js';
 import { redis, REDIS_UNAVAILABLE } from '../security/redis.js';
 
 /**
@@ -21,7 +21,7 @@ function getKey(req: Request, scope: string): string
 {
     // IP canonico non falsificabile (CF-Connecting-IP): chiudeva il bypass del
     // rate-limit via primo hop di X-Forwarded-For. Vedi security/client-ip.ts.
-    return `${scope}:${clientIp(req)}`;
+    return `${scope}:${rateLimitIp(clientIp(req))}`;
 }
 
 export function makeRateLimit(

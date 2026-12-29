@@ -406,20 +406,20 @@ jobs:
           yarn build
           ls -la dist/
 
-      # Includiamo anche package.json + yarn.lock per poter fare yarn install
-      # --production sul VPS dentro al folder di staging (zero rebuild).
-      # Fix audit (H): l'artifact conteneva solo dist+package.json e sul VPS lo
-      # `yarn install` nello staged dir era un no-op garantito (niente lockfile,
-      # dir root-owned) → nuove dipendenze mai installate in prod. Ora le
-      # installiamo QUI (npm, prod-only, stessa piattaforma linux-x64) e le
-      # spediamo nel bundle; il deploy swappa apps/api/node_modules.
+      # Le dipendenze di produzione si installano QUI (stessa piattaforma linux-x64) e
+      # viaggiano nel bundle; il deploy sostituisce apps/api/node_modules.
+      # Dal lockfile, non da npm: `npm install --no-package-lock` risolveva da capo a ogni
+      # deploy, quindi in prod finivano versioni mai testate dalla CI e le `resolutions`
+      # di sicurezza venivano ignorate (audit 2026-12).
       - name: Pack dist + package manifests + node_modules (prod)
         working-directory: CMS-V3/apps/api
         run: |
           set -euo pipefail
           rm -rf /tmp/api-prod && mkdir -p /tmp/api-prod
-          cp package.json /tmp/api-prod/
-          (cd /tmp/api-prod && npm install --omit=dev --no-package-lock --no-audit --no-fund 2>&1 | tail -5)
+          cp ../../yarn.lock /tmp/api-prod/
+          jq -s '.[0] + {resolutions: .[1].resolutions} | del(.devDependencies, .scripts)' \
+            package.json ../../package.json > /tmp/api-prod/package.json
+          (cd /tmp/api-prod && yarn install --production --frozen-lockfile --ignore-scripts --non-interactive)
           tar -czf cms-api-dist.tgz dist/ package.json -C /tmp/api-prod node_modules
           ls -la cms-api-dist.tgz
 
@@ -852,14 +852,6 @@ jobs:
             sudo rm -rf "${STAGED_API}"
             sudo mkdir -p "${STAGED_API}"
             sudo tar -xzf "${STAGE}/cms-api/cms-api-dist.tgz" -C "${STAGED_API}"
-
-            # yarn install --production dentro la dir staged se serve
-            # (i node_modules condivisi a livello workspace di solito bastano,
-            # ma se la api ha dipendenze esclusive le installiamo).
-            if [ -f "${STAGED_API}/package.json" ] && grep -q '"dependencies"' "${STAGED_API}/package.json"; then
-              echo "[deploy] yarn install --production nello staged api ..."
-              (cd "${STAGED_API}" && sudo -u asteria yarn install --production --frozen-lockfile 2>&1 | tail -20) || echo "[deploy] WARN: yarn install fallito, presumo workspace shared"
-            fi
 
             # Swap atomico: rinomina vecchio dist a .prev e sposta staged a dist
             API_DIST="${PROD_ROOT}/CMS-V3/apps/api/dist"

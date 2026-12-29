@@ -26,6 +26,7 @@ jobs:
   purge:
     name: Purge Cloudflare cache
     runs-on: ubuntu-latest
+    environment: production
     timeout-minutes: 5
     # Solo se il deploy è andato bene (o trigger manuale).
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}

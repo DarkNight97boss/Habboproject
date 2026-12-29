@@ -1,0 +1,201 @@
+# =============================================================================
+# Patch automatica delle vulnerabilita' nelle dipendenze
+# -----------------------------------------------------------------------------
+# Ogni notte, per i tre progetti npm (CMS-V3, Nitro-V3, Nitro_Render_V3):
+#   1. confronta yarn.lock con il database OSV (advisory GitHub + pacchetti malevoli)
+#   2. aggiorna solo i pacchetti vulnerabili, dentro gli intervalli gia' dichiarati
+#      nei package.json (niente major), scartando le versioni uscite da < 3 giorni
+#   3. esegue test e build del progetto con il lockfile nuovo
+#   4. apre una PR e attiva l'auto-merge: si unisce da sola SOLO se passano i
+#      controlli obbligatori di main. Il merge fa partire il normale deploy prod.
+#
+# EMU (Maven): le PR di sicurezza le apre Dependabot. Unirle riavvia l'hotel, quindi
+# di norma si uniscono a mano. Con la variabile di repo AUTOPATCH_EMU=true questo
+# workflow unisce di notte quelle minor/patch con tutti i controlli verdi.
+#
+# Se una vulnerabilita' non si puo' correggere cosi', resta un avviso nella run e la
+# PR/alert di Dependabot. Se test o build falliscono la run e' rossa (email GitHub).
+#
+# Configurazione (una volta): environment "autopatch" limitato al branch main, con il
+# secret AUTOPATCH_TOKEN = token fine-grained su questo solo repository, permessi
+# Contents e Pull requests in scrittura, Dependabot alerts in lettura. GITHUB_TOKEN
+# non basta: sulle sue PR i controlli aspettano un'approvazione manuale, e i suoi
+# merge non fanno partire il deploy.
+#
+# Sicurezza: il codice dei pacchetti scaricati gira solo nel job `patch`, che non ha
+# segreti ne' permessi di scrittura. `publish` ha il token ma non esegue dipendenze:
+# riceve i lockfile e ne ricontrolla la provenienza prima del commit.
+# =============================================================================
+name: Security Autopatch
+
+on:
+  schedule:
+    - cron: '17 2 * * *'   # 03:17/04:17 in Italia
+  workflow_dispatch:
+
+concurrency:
+  group: security-autopatch
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  patch:
+    name: Patch ${{ matrix.dir }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dir: CMS-V3
+            slug: cms
+            check: yarn typecheck && yarn lint && yarn test && yarn build
+          - dir: strumenti/Nitro_Render_V3
+            slug: renderer
+            check: yarn test && yarn build
+          - dir: strumenti/Nitro-V3
+            slug: nitro
+            # Il client compila i sorgenti del renderer: gli servono le sue dipendenze.
+            check: (cd ../Nitro_Render_V3 && yarn install --frozen-lockfile) && yarn test --testTimeout=20000 && yarn build
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Cerca e correggi le vulnerabilita'
+        id: fix
+        env:
+          DIR: ${{ matrix.dir }}
+        run: node .github/scripts/npm-autopatch.mjs fix "$DIR" "$RUNNER_TEMP/report.md"
+
+      - name: Test e build con il lockfile nuovo
+        if: steps.fix.outputs.changed == 'true'
+        working-directory: ${{ matrix.dir }}
+        run: |
+          set -euo pipefail
+          cp yarn.lock "$RUNNER_TEMP/yarn.lock"
+          yarn install --frozen-lockfile
+          ${{ matrix.check }}
+
+      - name: Consegna il lockfile al job publish
+        if: steps.fix.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: autopatch-${{ matrix.slug }}
+          path: |
+            ${{ runner.temp }}/yarn.lock
+            ${{ runner.temp }}/report.md
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: PR e auto-merge
+    needs: patch
+    # Un progetto con i test rossi non deve bloccare le correzioni degli altri.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: autopatch
+    steps:
+      - name: Scarica i lockfile corretti
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: autopatch-*
+          path: out
+
+      - name: Serve il token?
+        id: gate
+        env:
+          TOKEN: ${{ secrets.AUTOPATCH_TOKEN }}
+          EMU: ${{ vars.AUTOPATCH_EMU }}
+        run: |
+          set -euo pipefail
+          npm=false
+          if compgen -G 'out/autopatch-*/yarn.lock' >/dev/null; then npm=true; fi
+          echo "npm=$npm" >> "$GITHUB_OUTPUT"
+          if [ -z "$TOKEN" ] && { [ "$npm" = true ] || [ "$EMU" = true ]; }; then
+            echo "::error::Correzioni pronte, ma manca il secret AUTOPATCH_TOKEN nell'environment autopatch (istruzioni in cima al workflow)."
+            exit 1
+          fi
+
+      - name: Checkout main
+        if: steps.gate.outputs.npm == 'true'
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.1.0
+        with:
+          path: repo
+          token: ${{ secrets.AUTOPATCH_TOKEN }}
+
+      - name: Apri la PR e attiva l'auto-merge
+        if: steps.gate.outputs.npm == 'true'
+        working-directory: repo
+        env:
+          GH_TOKEN: ${{ secrets.AUTOPATCH_TOKEN }}
+          BRANCH: autopatch/npm
+        run: |
+          set -euo pipefail
+          # I percorsi di destinazione sono fissi: l'artifact fornisce solo il contenuto.
+          while read -r slug dir; do
+            src="../out/autopatch-${slug}"
+            [ -f "$src/yarn.lock" ] || continue
+            cp "$src/yarn.lock" "$dir/yarn.lock"
+            cat "$src/report.md" >> ../body.md
+            node .github/scripts/npm-autopatch.mjs verify "$dir/yarn.lock"
+          done <<'MAP'
+          cms CMS-V3
+          renderer strumenti/Nitro_Render_V3
+          nitro strumenti/Nitro-V3
+          MAP
+          if git diff --quiet; then echo "Nessuna differenza rispetto a main."; exit 0; fi
+          printf '\nTest e build eseguiti con questi lockfile: %s\n' "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" >> ../body.md
+
+          git config user.name 'security-autopatch'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -C "$BRANCH"
+          git commit -qam 'fix(deps): patch automatica delle vulnerabilita npm'
+          git push --force origin "$BRANCH"
+
+          PR=$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+          if [ -n "$PR" ]; then
+            gh pr edit "$PR" --body-file ../body.md
+          else
+            gh pr create --head "$BRANCH" --base main --body-file ../body.md \
+              --title 'fix(deps): patch automatica delle vulnerabilita npm'
+          fi
+          gh pr merge "$BRANCH" --auto --squash
+
+      - name: Unisci le PR di sicurezza dell'EMU (solo con AUTOPATCH_EMU=true)
+        if: ${{ !cancelled() && vars.AUTOPATCH_EMU == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.AUTOPATCH_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Solo le PR che Dependabot ha collegato a un alert aperto: gli aggiornamenti
+          # di versione ordinari non riavviano l'hotel da soli.
+          gh api graphql -F owner="${GH_REPO%/*}" -F name="${GH_REPO#*/}" -f query='
+            query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) {
+              vulnerabilityAlerts(first: 100, states: OPEN) { nodes {
+                securityVulnerability { package { ecosystem } }
+                dependabotUpdate { pullRequest { number state author { login } } } } } } }' \
+            --jq '[.data.repository.vulnerabilityAlerts.nodes[]
+                   | select(.securityVulnerability.package.ecosystem == "MAVEN")
+                   | .dependabotUpdate.pullRequest // empty
+                   | select(.state == "OPEN" and .author.login == "dependabot") | .number] | unique | .[]' > prs.txt
+          while read -r pr; do
+            if gh pr view "$pr" --json commits --jq '.commits[].messageBody' | grep -q 'version-update:semver-major'; then
+              echo "::notice::PR EMU $pr: versione major, da valutare a mano."
+            elif gh pr checks "$pr"; then
+              gh pr merge "$pr" --squash
+            else
+              echo "::warning::PR EMU $pr: controlli non tutti verdi, resta aperta."
+            fi
+          done < prs.txt

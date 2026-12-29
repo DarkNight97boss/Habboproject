@@ -10,6 +10,8 @@
 #  - GitHub Actions (.github/workflows/*.yml): scansione mensile.
 #  - Cap per-ecosystem sulle PR aperte per non saturare la review queue.
 #  - Group: minor+patch aggregati, major separati (rischio breaking).
+#  - Vulnerabilita' npm: le corregge ogni notte security-autopatch.yml. Le PR di
+#    sicurezza di Dependabot coprono il resto (EMU, major) e sono raggruppate.
 
 version: 2
 updates:
@@ -29,6 +31,13 @@ updates:
       prefix: "deps(emu)"
       include: "scope"
     groups:
+      emu-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
       netty:
         patterns:
           - "io.netty:*"
@@ -90,6 +99,26 @@ updates:
         update-types:
           - "minor"
           - "patch"
+
+  # ----- npm / yarn (client e renderer Nitro) -----
+  # Solo aggiornamenti di sicurezza: limite 0 = nessuna PR di versione ordinaria.
+  - package-ecosystem: "npm"
+    directories:
+      - "/strumenti/Nitro-V3"
+      - "/strumenti/Nitro_Render_V3"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0
+    labels:
+      - "dependencies"
+      - "security"
+    commit-message:
+      prefix: "deps(nitro)"
+    groups:
+      nitro-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
 
   # ----- GitHub Actions workflows -----
   - package-ecosystem: "github-actions"

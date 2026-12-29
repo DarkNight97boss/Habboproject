@@ -1,4 +1,4 @@
-# CI — quality gates su CMS-V3 (typecheck · lint · test · build).
+# CI — quality gates: CMS-V3 (typecheck · lint · test · build), EMU e client Nitro (test · build).
 #
 # Gira su OGNI PR verso main (nessun path-filter: e' un required status check)
 # e su push a main che toccano CMS-V3/**.
@@ -67,3 +67,53 @@ jobs:
 
       - name: Build (web + api)
         run: yarn build
+
+  # Senza questi due job una PR (anche di Dependabot) che rompe la compilazione di EMU
+  # o Nitro si scopriva solo a merge avvenuto, durante il deploy. Nessun path-filter,
+  # per lo stesso motivo del job sopra: cosi' possono diventare check obbligatori.
+  emu:
+    name: EMU · test · build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup JDK 25
+        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: EMU/pom.xml
+
+      - name: Test e package (Maven)
+        working-directory: EMU
+        env:
+          MAVEN_OPTS: '-Xmx2g -XX:+UseG1GC'
+        run: mvn -B -ntp package
+
+  nitro:
+    name: Nitro · test · build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: strumenti
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'yarn'
+          cache-dependency-path: strumenti/*/yarn.lock
+
+      - name: Renderer (install · test · build)
+        run: cd Nitro_Render_V3 && yarn install --frozen-lockfile && yarn test && yarn build
+
+      # Dopo il renderer: il client ne compila i sorgenti e usa le sue node_modules.
+      - name: Client (install · test · build)
+        run: cd Nitro-V3 && yarn install --frozen-lockfile && yarn test --testTimeout=20000 && yarn build

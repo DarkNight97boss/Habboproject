@@ -29,12 +29,13 @@ jobs:
   diag:
     name: Diagnostica VPS (read-only)
     runs-on: ubuntu-latest
+    environment: production   # la chiave prod e' un segreto dell'environment, non del repo
     if: contains(fromJSON(vars.PROD_DEPLOY_ALLOWLIST), github.actor)
     steps:
       - name: Setup ssh-agent con chiave deploy
         uses: webfactory/ssh-agent@dc588b651fe13675774614f8e6a936a468676387 # v0.9.0
         with:
-          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY_PROD }}
 
       - name: Configura known_hosts (host pinning)
         run: |

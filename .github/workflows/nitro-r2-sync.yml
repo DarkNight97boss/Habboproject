@@ -42,6 +42,9 @@ jobs:
   sync:
     name: Sync ${{ inputs.source_path }} → R2 (asteria-gamedata)
     runs-on: ubuntu-latest
+    # Scrive sul bucket di produzione: stessi attori e stesso environment del deploy.
+    environment: production
+    if: github.ref == 'refs/heads/main' && contains(fromJSON(vars.PROD_DEPLOY_ALLOWLIST), github.actor)
     timeout-minutes: 30
     steps:
       - name: Checkout

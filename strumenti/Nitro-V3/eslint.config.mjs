@@ -1,7 +1,6 @@
 import typescriptEslintPlugin from "@typescript-eslint/eslint-plugin";
 import typescriptEslintParser from "@typescript-eslint/parser";
 import reactPlugin from "eslint-plugin-react";
-import reactCompilerPlugin from "eslint-plugin-react-compiler";
 import reactHooksPlugin from "eslint-plugin-react-hooks";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -15,7 +14,6 @@ export default [
         plugins: {
             react: reactPlugin,
             "react-hooks": reactHooksPlugin,
-            "react-compiler": reactCompilerPlugin,
             "@typescript-eslint": typescriptEslintPlugin,
         },
         languageOptions: {
@@ -125,7 +123,6 @@ export default [
                 }
             ],
             'react/react-in-jsx-scope': 'off',
-            'react-compiler/react-compiler': 'warn'
         },
         settings: {
             react: {

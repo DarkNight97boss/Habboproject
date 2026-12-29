@@ -7,6 +7,8 @@ import { hashPassword } from '../security/password.js';
 import { fetchAllNewsAdmin, fetchNewsBySlug } from '../services/news.js';
 import { sanitizeNewsHtml } from '../security/html.js';
 import { rcon } from '../services/rcon.js';
+import { revokeUserAccessTokens } from '../security/redis.js';
+import { env } from '../env.js';
 
 /**
  * Staff routes (/api/v2/staff/*) — porting completo del pannello housekeeping
@@ -363,6 +365,12 @@ staff.post('/user/:userId/reset-password', async c =>
     if(hash.length > 64) return c.json({ error: 'hash_too_long_for_column' }, 500);
 
     await dbExecute('UPDATE users SET password = ? WHERE id = ?', [hash, userId]);
+    // Il reset serve a espellere chi ha rubato l'account: senza revoca il suo refresh
+    // token continuava a rinnovarsi per 14 giorni (audit 2026-12). Come PATCH /me/password,
+    // più gli access token già emessi e la sessione di gioco aperta.
+    await dbExecute('UPDATE cms_v3_refresh_tokens SET revoked_at = UNIX_TIMESTAMP() WHERE user_id = ? AND revoked_at IS NULL', [userId]);
+    await revokeUserAccessTokens(userId, env.JWT_ACCESS_TTL_SECONDS);
+    await rcon.disconnect(userId).catch(() => undefined);
     await logRconAudit(Number(actor.sub), 'user.password_reset', clientIp(c), c.req.header('user-agent') ?? '',
         { target: userId });
     return c.json({ ok: true });

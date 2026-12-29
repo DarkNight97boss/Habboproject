@@ -12,6 +12,8 @@ export interface AccessTokenPayload
     rank: number;       // security level
     /** Token ID (jti) per future revoche puntuali. */
     jti: string;
+    /** Emissione (unix): serve alla revoca di tutti i token di un utente. */
+    iat?: number;
 }
 
 export interface RefreshTokenPayload
@@ -24,7 +26,7 @@ export interface RefreshTokenPayload
 /**
  * Genera un access token (HS256). Durata breve (15 min default).
  */
-export async function signAccessToken(payload: Omit<AccessTokenPayload, 'jti'>): Promise<{ token: string; jti: string; exp: number }>
+export async function signAccessToken(payload: Omit<AccessTokenPayload, 'jti' | 'iat'>): Promise<{ token: string; jti: string; exp: number }>
 {
     const jti = randomBytes(16).toString('hex');
     const now = Math.floor(Date.now() / 1000);
@@ -57,7 +59,7 @@ export async function verifyAccessToken(token: string): Promise<AccessTokenPaylo
         const username = payload['username'];
         if(typeof payload.sub !== 'string' || typeof username !== 'string'
             || typeof rank !== 'number' || !Number.isFinite(rank) || typeof payload.jti !== 'string') return null;
-        return { sub: payload.sub, username, rank, jti: payload.jti };
+        return { sub: payload.sub, username, rank, jti: payload.jti, iat: payload.iat ?? 0 };
     }
     catch
     {

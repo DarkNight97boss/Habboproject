@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { dbExecute, dbQuery } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
 import { hashPassword, verifyPassword } from '../security/password.js';
+import { invalidateProfile } from './profile.js';
 
 const me = new Hono();
 
@@ -160,6 +161,7 @@ me.patch('/privacy', async c =>
     if(updates.length === 0) return c.json({ ok: true });
     params.push(Number(user.sub));
     await dbExecute(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, params);
+    if(parsed.data.profileHidden) invalidateProfile(user.username);
     return c.json({ ok: true });
 });
 

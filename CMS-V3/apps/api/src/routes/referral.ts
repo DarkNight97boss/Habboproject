@@ -23,6 +23,8 @@ import { logGrant } from '../services/economy.js';
 
 const REWARD_REFERRER = 50; // crediti a chi invita
 const REWARD_REFERRED = 25; // crediti a chi riscatta
+const MAX_PER_NETWORK_24H = 3;  // inviti premiati dalla stessa rete, per invitante
+const MAX_PER_REFERRER_24H = 10; // tetto totale: contro proxy e IP a rotazione il limite per rete non basta
 const MAX_ACCOUNT_AGE_DAYS = 14; // anti-abuso: solo account recenti possono riscattare
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // niente caratteri ambigui (0/O/1/I)
 
@@ -54,6 +56,15 @@ async function ensureCode(userId: number): Promise<string | null>
     }
     return null;
 }
+
+/**
+ * Stessa rete: IPv4 uguale, oppure stessa /64 IPv6 (un solo abbonato ne ha una intera,
+ * quindi sull'indirizzo completo il limite si aggirava cambiandolo a ogni account).
+ * INET6_ATON dà 4 byte per IPv4 e 16 per IPv6: i primi 8 coprono entrambi i casi.
+ */
+const SAME_NET = '(u.ip_register = ? OR LEFT(INET6_ATON(u.ip_register), 8) = LEFT(INET6_ATON(?), 8))';
+const RECENT_BY_REFERRER = `SELECT COUNT(*) FROM cms_v3_referrals r JOIN users u ON u.id = r.referred_id
+      WHERE r.referrer_id = ? AND r.created_at >= UNIX_TIMESTAMP() - 86400`;
 
 const referral = new Hono();
 referral.use('*', requireAuth);
@@ -122,9 +133,9 @@ referral.post('/redeem', async c =>
     // referral legittimi (amici su macchine/reti diverse):
     //   a) stessa MACCHINA invitante/invitato (machine_id uguale) → quasi certo
     //      auto-farming → blocco;
-    //   b) troppi inviti dalla stessa RETE dell'invitato nelle 24h (ip_register)
-    //      → cap (le famiglie condividono l'IP: si consente qualche invito, non
-    //      un faucet).
+    //   b) troppi inviti nelle 24h dalla stessa RETE dell'invitato, o in totale per
+    //      lo stesso invitante → tetto applicato nell'INSERT qui sotto (le famiglie
+    //      condividono l'IP: si consente qualche invito, non un faucet).
     const nets = await dbQuery<{ id: number; ip_register: string | null; machine_id: string | null }>(
         'SELECT id, ip_register, machine_id FROM users WHERE id IN (?, ?)',
         [userId, owner.user_id],
@@ -143,39 +154,31 @@ referral.post('/redeem', async c =>
         });
         return c.json({ error: 'referral_same_network' }, 403);
     }
-    if(meNet?.ip_register)
+    const ip = meNet?.ip_register || null;
+
+    // Registra il legame (PK referred_id → race-safe, una volta sola).
+    try
     {
-        const fromNet = (await dbQuery<{ n: number }>(
-            `SELECT COUNT(*) AS n FROM cms_v3_referrals r JOIN users u ON u.id = r.referred_id
-             WHERE r.referrer_id = ? AND u.ip_register = ? AND r.created_at >= UNIX_TIMESTAMP() - 86400`,
-            [owner.user_id, meNet.ip_register],
-        ))[0];
-        if(Number(fromNet?.n ?? 0) >= 3)
+        // Fix audit (H23): i tetti stanno dentro l'INSERT...SELECT, valutati dal DB:
+        // un controllo separato prima dell'INSERT lasciava passare le richieste parallele.
+        const ins = await dbExecute(
+            `INSERT INTO cms_v3_referrals (referred_id, referrer_id, code, reward_credits, created_at)
+             SELECT ?, ?, ?, ?, UNIX_TIMESTAMP() FROM DUAL
+              WHERE (${RECENT_BY_REFERRER}) < ${MAX_PER_REFERRER_24H}
+                AND (? IS NULL OR (${RECENT_BY_REFERRER} AND ${SAME_NET}) < ${MAX_PER_NETWORK_24H})`,
+            [userId, owner.user_id, code, REWARD_REFERRED, owner.user_id, ip, owner.user_id, ip, ip]
+        );
+        if(ins.affectedRows !== 1)
         {
             void emitActivity({
                 type: 'economy.alert',
                 actorId: owner.user_id,
                 actorName: '',
-                payload: { source: 'referral', reason: 'same_ip_cap', referredId: userId },
+                payload: { source: 'referral', reason: 'cap_24h', referredId: userId },
                 visibility: 'staff',
             });
             return c.json({ error: 'referral_rate_limited' }, 429);
         }
-    }
-
-    // Registra il legame (PK referred_id → race-safe, una volta sola).
-    try
-    {
-        // Fix audit (H23): il cap per IP era check-then-insert (TOCTOU). Ora il
-        // conteggio è dentro l'INSERT...SELECT, valutato atomicamente dal DB.
-        const ins = await dbExecute(
-            `INSERT INTO cms_v3_referrals (referred_id, referrer_id, code, reward_credits, created_at)
-             SELECT ?, ?, ?, ?, UNIX_TIMESTAMP() FROM DUAL
-              WHERE (? IS NULL OR (SELECT COUNT(*) FROM cms_v3_referrals r JOIN users u ON u.id = r.referred_id
-                                    WHERE r.referrer_id = ? AND u.ip_register = ? AND r.created_at >= UNIX_TIMESTAMP() - 86400) < 3)`,
-            [userId, owner.user_id, code, REWARD_REFERRED, meNet?.ip_register ?? null, owner.user_id, meNet?.ip_register ?? null]
-        );
-        if(ins.affectedRows !== 1) return c.json({ error: 'referral_rate_limited' }, 429);
     }
     catch (e)
     {

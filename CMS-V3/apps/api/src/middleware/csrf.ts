@@ -21,8 +21,10 @@ import { env } from '../env.js';
  *
  * Esenti: endpoint che non usano cookie di sessione (autenticati in altro modo):
  * webhook Stripe (firma HMAC), ingest interno EMU→CMS (secret condiviso).
- * Le richieste con SOLO `Authorization: Bearer` (mobile/CLI) non hanno cookie e
- * non sono CSRF-abili: passano senza controlli.
+ * Le richieste senza cookie E senza Origin/Referer (mobile/CLI) non arrivano da una
+ * pagina web e passano. Se invece un'origine c'è, va verificata anche senza cookie:
+ * login e register non ne hanno bisogno, quindi un sito terzo poteva legare il
+ * browser della vittima a un account dell'attaccante (login CSRF, audit 2026-12).
  */
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const EXEMPT_PATHS = new Set(['/api/v2/shop/webhook', '/api/v2/activity/ingest']);
@@ -34,9 +36,6 @@ export const csrfGuard: MiddlewareHandler = async (c, next) =>
 
     const path = new URL(c.req.url).pathname;
     if(EXEMPT_PATHS.has(path)) return next();
-
-    // Nessun cookie di sessione → il browser non allega credenziali → niente CSRF.
-    if(!SESSION_COOKIE_RE.test(c.req.header('cookie') ?? '')) return next();
 
     const allowed = (origin: string): boolean => env.ALLOWED_ORIGINS.includes(origin);
 
@@ -57,5 +56,7 @@ export const csrfGuard: MiddlewareHandler = async (c, next) =>
         return next();
     }
 
+    // Né Origin né Referer: rifiuta solo se il browser ha allegato una sessione.
+    if(!SESSION_COOKIE_RE.test(c.req.header('cookie') ?? '')) return next();
     return c.json({ error: 'csrf_missing_origin' }, 403);
 };

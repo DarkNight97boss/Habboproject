@@ -147,6 +147,38 @@ jobs:
     timeout-minutes: 10
     environment: autopatch
     steps:
+      # A ogni run, anche senza correzioni: un token scaduto si deve scoprire subito, non il
+      # giorno in cui c'e' una vulnerabilita' da chiudere. Nessuna delle prove scrive qualcosa.
+      - name: Il token funziona?
+        env:
+          TOKEN: ${{ secrets.AUTOPATCH_TOKEN }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error title=AUTOPATCH_TOKEN::$1 Istruzioni in cima a security-autopatch.yml."; exit 1; }
+          [ -n "$TOKEN" ] || fail "Manca il secret nell'environment autopatch."
+          # Token passato via file di configurazione, non fra gli argomenti del processo.
+          call() { curl -sS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' --config <(printf '%s\n' "$1") "${@:2}"; }
+          bearer="header = \"Authorization: Bearer $TOKEN\""
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
+
+          code=$(call "$bearer" -D headers.txt "$api")
+          [ "$code" = 200 ] || fail "Token scaduto, revocato o senza accesso al repository (HTTP $code)."
+          # Apertura di una push senza inviare nulla: risponde 200 solo con Contents in scrittura.
+          code=$(call "user = \"x-access-token:$TOKEN\"" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git/info/refs?service=git-receive-pack")
+          [ "$code" = 200 ] || fail "Manca il permesso Contents in scrittura (HTTP $code)."
+          # PR impossibile, da main a main: 422 se il permesso c'e', 403 se manca.
+          code=$(call "$bearer" -X POST "$api/pulls" -d '{"title":"controllo token","head":"main","base":"main"}')
+          [ "$code" = 422 ] || fail "Manca il permesso Pull requests in scrittura (HTTP $code)."
+
+          expires=$(sed -n 's/^github-authentication-token-expiration: *//Ip' headers.txt | tr -d '\r')
+          if [ -n "$expires" ]; then
+            days=$(( ($(date -d "$expires" +%s) - $(date +%s)) / 86400 ))
+            echo "Token valido, scade tra $days giorni ($expires)."
+            if [ "$days" -lt 14 ]; then echo "::warning title=AUTOPATCH_TOKEN::Scade tra $days giorni: va rinnovato."; fi
+          else
+            echo "Token valido, senza scadenza."
+          fi
+
       - name: Scarica i lockfile corretti
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -156,8 +188,6 @@ jobs:
 
       - name: C'e' qualcosa da pubblicare?
         id: gate
-        env:
-          TOKEN: ${{ secrets.AUTOPATCH_TOKEN }}
         run: |
           set -euo pipefail
           work=false
@@ -169,9 +199,6 @@ jobs:
               exit 1
             fi
             echo "Nessuna correzione da pubblicare."
-          elif [ -z "$TOKEN" ]; then
-            echo "::error::Correzioni pronte, ma manca il secret AUTOPATCH_TOKEN nell'environment autopatch (istruzioni in cima al workflow)."
-            exit 1
           fi
 
       - name: Checkout main

@@ -10,6 +10,12 @@ const profile = new Hono();
 const profileCache = new Map<string, { at: number; body: unknown }>();
 const PROFILE_TTL_MS = 20_000;
 
+/** Da chiamare quando l'utente nasconde il profilo: la copia pubblica non deve sopravvivere. */
+export function invalidateProfile(username: string): void
+{
+    profileCache.delete(username.toLowerCase());
+}
+
 // =================================================================
 // GET /profile/:username — info pubbliche profilo + stanze + foto
 // =================================================================
@@ -19,7 +25,7 @@ profile.get('/:username', makeRateLimit('profile', 30, 60_000), async c =>
 {
     const username = c.req.param('username');
 
-    const cached = profileCache.get(username);
+    const cached = profileCache.get(username.toLowerCase());
     if(cached && Date.now() - cached.at < PROFILE_TTL_MS) return c.json(cached.body as object);
 
     const userRows = await dbQuery<{
@@ -71,7 +77,7 @@ profile.get('/:username', makeRateLimit('profile', 30, 60_000), async c =>
         `SELECT u2.id, u2.username, u2.look, u2.online
          FROM messenger_friendships mf
          INNER JOIN users u2 ON u2.id = CASE WHEN mf.user_one_id = ? THEN mf.user_two_id ELSE mf.user_one_id END
-         WHERE mf.user_one_id = ? OR mf.user_two_id = ?
+         WHERE (mf.user_one_id = ? OR mf.user_two_id = ?) AND u2.hidden = 0
          LIMIT 6`,
         [u.id, u.id, u.id]
     );
@@ -168,7 +174,7 @@ profile.get('/:username', makeRateLimit('profile', 30, 60_000), async c =>
     if(profileCache.size > 5000) profileCache.clear();
     // Fix audit (H5): un profilo nascosto non va in cache, altrimenti il payload
     // completo visto dal proprietario/staff viene servito a chiunque per 20s.
-    if(u.hidden !== 1) profileCache.set(username, { at: Date.now(), body: payload });
+    if(u.hidden !== 1) profileCache.set(u.username.toLowerCase(), { at: Date.now(), body: payload });
     return c.json(payload);
 });
 

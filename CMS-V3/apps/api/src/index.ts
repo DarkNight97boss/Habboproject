@@ -121,8 +121,6 @@ const server = serve({
 }, info =>
 {
     log.info(`✅ CMS-V3 API listening on http://${info.address}:${info.port}`);
-    log.info(`   Env: ${env.NODE_ENV} | DB: ${env.DB_HOST}:${env.DB_PORT}/${env.DB_NAME}`);
-    log.info(`   Allowed origins: ${env.ALLOWED_ORIGINS.join(', ')}`);
 
     // Auto-seed dei 3 skin builtin (idempotente). Esegue UPDATE se i manifest
     // sono cambiati nel codice — così deploy aggiorna automaticamente i temi

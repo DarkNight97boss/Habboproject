@@ -167,6 +167,12 @@ class MiniRedis
         try { await this.raw(['SETEX', key, String(Math.max(1, Math.floor(sec))), val]); } catch { /* fail-open */ }
     }
 
+    async get(key: string): Promise<RedisReply | typeof REDIS_UNAVAILABLE>
+    {
+        try { return await this.raw(['GET', key]); }
+        catch { return REDIS_UNAVAILABLE; }
+    }
+
     async exists(key: string): Promise<boolean | typeof REDIS_UNAVAILABLE>
     {
         try { return Number(await this.raw(['EXISTS', key])) === 1; }
@@ -182,18 +188,46 @@ class MiniRedis
 export const redis = new MiniRedis();
 
 // ====================================================================
-// Helper di alto livello. Deny-list: FAIL-OPEN. Lockout: fallback in memoria.
+// Helper di alto livello. Deny-list e lockout: fallback in memoria.
 // ====================================================================
 
 // Deny-list degli access token (logout / revoca puntuale). Chiude la finestra
-// in cui un access token restava valido ~15 min dopo il logout.
+// in cui un access token restava valido fino alla scadenza dopo il logout.
+//
+// La copia in memoria c'è sempre: l'API gira in un solo processo e senza Redis la
+// deny-list era del tutto inattiva (audit 2026-12). Un riavvio la svuota, Redis no.
+const localDenied = new Map<string, number>(); // chiave -> scadenza ms
+
 export async function denylistAccessToken(jti: string, ttlSec: number): Promise<void>
 {
     if(!jti || ttlSec <= 0) return;
+    localDenied.set(`dl:${jti}`, Date.now() + ttlSec * 1000);
     await redis.setex(`dl:${jti}`, ttlSec, '1');
 }
-export async function isAccessTokenDenied(jti: string): Promise<boolean>
+
+/**
+ * Revoca tutti gli access token di un utente emessi finora (reset/cambio password).
+ * `iat` ha la risoluzione di un secondo: un token emesso nello stesso secondo della
+ * revoca è considerato vecchio.
+ */
+const userRevokedAt = new Map<string, { at: number; expires: number }>();
+export async function revokeUserAccessTokens(userId: number | string, ttlSec: number): Promise<void>
 {
+    const at = Math.floor(Date.now() / 1000);
+    userRevokedAt.set(String(userId), { at, expires: Date.now() + ttlSec * 1000 });
+    await redis.setex(`rv:${userId}`, ttlSec, String(at));
+}
+
+export async function isAccessTokenDenied(jti: string, sub?: string, iat?: number): Promise<boolean>
+{
+    if((localDenied.get(`dl:${jti}`) ?? 0) > Date.now()) return true;
+    if(sub !== undefined && iat !== undefined)
+    {
+        const local = userRevokedAt.get(sub);
+        if(local && local.expires > Date.now() && iat <= local.at) return true;
+        const remote = await redis.get(`rv:${sub}`);
+        if(typeof remote === 'string' && iat <= Number(remote)) return true;
+    }
     return (await redis.exists(`dl:${jti}`)) === true; // UNAVAILABLE/false => non negato
 }
 
@@ -202,7 +236,7 @@ export async function isAccessTokenDenied(jti: string): Promise<boolean>
 // Griefing mitigato: servono LOCK_THRESHOLD fallimenti (il per-IP limita quanti
 // ne può fare una singola sorgente) e il lock dura poco.
 //
-// A differenza della deny-list NON è fail-open: senza Redis il conteggio passa a
+// NON è fail-open: senza Redis il conteggio passa a
 // una mappa in memoria di processo. Con Redis assente era l'unico controllo legato
 // all'account, e ruotando IP i tentativi erano illimitati (audit 2026-12).
 const LOCK_THRESHOLD = 15;
@@ -242,6 +276,8 @@ setInterval(() =>
 {
     const now = Date.now();
     for(const [u, e] of localFailures) if(e.windowEnds <= now && e.lockedUntil <= now) localFailures.delete(u);
+    for(const [k, exp] of localDenied) if(exp <= now) localDenied.delete(k);
+    for(const [k, e] of userRevokedAt) if(e.expires <= now) userRevokedAt.delete(k);
 }, 60_000).unref();
 
 export async function isAccountLocked(username: string): Promise<boolean>

@@ -1,10 +1,36 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { dbExecute, dbQuery } from '../db/pool.js';
 import { requireAuth } from '../middleware/auth.js';
 import { isFeatureEnabled } from '../services/flags.js';
 import { ensureNewsTable, fetchNewsBySlug, fetchNewsList } from '../services/news.js';
 
 const community = new Hono();
+
+// Cache breve + richiesta unica in volo per le liste pubbliche: ogni chiamata ordinava
+// l'intera tabella (rooms, camera_web) sullo stesso pool usato da tutta l'API. Le chiavi
+// sono (limite, offset) scelti dal client, quindi la mappa ha un tetto.
+const LIST_TTL_MS = 10_000;
+const listCache = new Map<string, { expires: number; rows: Promise<unknown[]> }>();
+function cachedList<T>(key: string, load: () => Promise<T[]>): Promise<T[]>
+{
+    const hit = listCache.get(key);
+    if(hit && hit.expires > Date.now()) return hit.rows as Promise<T[]>;
+    if(listCache.size >= 200) listCache.clear();
+    const rows = load();
+    listCache.set(key, { expires: Date.now() + LIST_TTL_MS, rows });
+    rows.catch(() => listCache.delete(key)); // un errore DB non va servito dalla cache
+    return rows;
+}
+
+function pageParams(c: Context, def: number): { limit: number; offset: number }
+{
+    // Fix audit: NaN/negativi finivano in LIMIT/OFFSET → errore SQL.
+    const qLimit = Number(c.req.query('limit') ?? def), qOffset = Number(c.req.query('offset') ?? 0);
+    return {
+        limit: Number.isFinite(qLimit) ? Math.min(Math.max(Math.floor(qLimit), 1), 200) : def,
+        offset: Number.isFinite(qOffset) ? Math.min(Math.max(Math.floor(qOffset), 0), 100_000) : 0 // cap: no deep-scan DoS
+    };
+}
 
 // =================================================================
 // GET /community/stats — statistiche pubbliche homepage (dati REALI)
@@ -61,17 +87,14 @@ community.get('/stats', async c =>
 // GET /community/rooms — galleria stanze (pubbliche + popolari)
 // =================================================================
 // Pubblico. Lista stanze ordinate per N utenti online DESC, poi score.
-// Esclude le invisible (state='invisible'). Include il nome owner per
+// Esclude le invisible e quelle di chi ha nascosto il profilo. Include il nome owner per
 // rendere card "room + owner avatar".
 
 community.get('/rooms', async c =>
 {
-    // Fix audit: NaN/negativi finivano in LIMIT/OFFSET → errore SQL.
-    const qLimit = Number(c.req.query('limit') ?? 60), qOffset = Number(c.req.query('offset') ?? 0);
-    const limit = Number.isFinite(qLimit) ? Math.min(Math.max(Math.floor(qLimit), 1), 200) : 60;
-    const offset = Number.isFinite(qOffset) ? Math.min(Math.max(Math.floor(qOffset), 0), 100_000) : 0; // cap: no deep-scan DoS
+    const { limit, offset } = pageParams(c, 60);
 
-    const rows = await dbQuery<{
+    const rows = await cachedList(`rooms:${limit}:${offset}`, () => dbQuery<{
         id: number;
         owner_id: number;
         owner_name: string;
@@ -91,11 +114,11 @@ community.get('/rooms', async c =>
                 r.state, r.category, r.score, r.is_staff_picked
          FROM rooms r
          LEFT JOIN users u ON u.id = r.owner_id
-         WHERE r.state <> 'invisible'
+         WHERE r.state <> 'invisible' AND COALESCE(u.hidden, 0) = 0
          ORDER BY r.users DESC, r.score DESC, r.id DESC
          LIMIT ? OFFSET ?`,
         [limit, offset]
-    );
+    ));
 
     return c.json({
         rooms: rows.map(r => ({
@@ -130,7 +153,8 @@ community.get('/rooms/followed', requireAuth, async c =>
     const rows = await dbQuery<{ id: number; name: string; users: number; users_max: number; owner_name: string }>(
         `SELECT r.id, r.name, r.users, r.users_max, r.owner_name
          FROM cms_v3_room_follows f INNER JOIN rooms r ON r.id = f.room_id
-         WHERE f.user_id = ? ORDER BY f.created_at DESC LIMIT 50`,
+         WHERE f.user_id = ? AND (r.state <> 'invisible' OR r.owner_id = f.user_id)
+         ORDER BY f.created_at DESC LIMIT 50`,
         [userId]
     );
     return c.json({
@@ -145,7 +169,8 @@ community.post('/rooms/:id/follow', requireAuth, async c =>
     const roomId = Number(c.req.param('id'));
     if(!Number.isFinite(roomId) || roomId <= 0) return c.json({ error: 'bad_id' }, 400);
     const userId = Number(c.var.user!.sub);
-    const exists = (await dbQuery<{ id: number }>('SELECT id FROM rooms WHERE id = ? LIMIT 1', [roomId]))[0];
+    const exists = (await dbQuery<{ id: number }>(
+        "SELECT id FROM rooms WHERE id = ? AND (state <> 'invisible' OR owner_id = ?) LIMIT 1", [roomId, userId]))[0];
     if(!exists) return c.json({ error: 'room_not_found' }, 404);
     await dbExecute('INSERT IGNORE INTO cms_v3_room_follows (user_id, room_id) VALUES (?, ?)', [userId, roomId]);
     return c.json({ ok: true, following: true });
@@ -310,11 +335,11 @@ community.get('/photos/:id', async c =>
     if(!Number.isFinite(id) || id <= 0) return c.json({ error: 'bad_id' }, 400);
 
     const rows = await dbQuery<{
-        id: number; user_id: number; username: string; look: string;
+        id: number; user_id: number; username: string; look: string; hidden: number;
         room_id: number; room_name: string; timestamp: number; url: string;
     }>(
-        `SELECT cw.id, cw.user_id, u.username, u.look,
-                cw.room_id, COALESCE(r.name, '') AS room_name,
+        `SELECT cw.id, cw.user_id, u.username, u.look, u.hidden,
+                cw.room_id, IF(r.state <> 'invisible', r.name, '') AS room_name,
                 cw.timestamp, cw.url
          FROM camera_web cw
          INNER JOIN users u ON u.id = cw.user_id
@@ -323,7 +348,10 @@ community.get('/photos/:id', async c =>
         [id]
     );
     const p = rows[0];
-    if(!p) return c.json({ error: 'not_found' }, 404);
+    // Autore con profilo nascosto: la foto risulta inesistente, salvo per lui e lo staff
+    // (stessa regola di GET /profile/:username).
+    const viewer = c.var.user;
+    if(!p || (p.hidden === 1 && Number(viewer?.sub) !== p.user_id && (viewer?.rank ?? 0) < 5)) return c.json({ error: 'not_found' }, 404);
 
     // "Altri scatti dell'autore": le ultime 6 foto dello stesso utente,
     // escluso lo scatto corrente.
@@ -352,10 +380,9 @@ community.get('/photos/:id', async c =>
 
 community.get('/photos', async c =>
 {
-    const limit = Math.min(Number(c.req.query('limit') ?? 48), 200);
-    const offset = Math.min(Math.max(Number(c.req.query('offset') ?? 0), 0), 100_000); // cap: no deep-scan DoS
+    const { limit, offset } = pageParams(c, 48);
 
-    const rows = await dbQuery<{
+    const rows = await cachedList(`photos:${limit}:${offset}`, () => dbQuery<{
         id: number;
         user_id: number;
         username: string;
@@ -370,10 +397,11 @@ community.get('/photos', async c =>
                 0 AS likes
          FROM camera_web cw
          INNER JOIN users u ON u.id = cw.user_id
+         WHERE u.hidden = 0
          ORDER BY cw.timestamp DESC
          LIMIT ? OFFSET ?`,
         [limit, offset]
-    );
+    ));
 
     return c.json({
         photos: rows.map(r => ({

@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { dbExecute, dbQuery } from '../db/pool.js';
 import { env } from '../env.js';
 import { requireAuth } from '../middleware/auth.js';
-import { rcon } from '../services/rcon.js';
+import { emitActivity } from '../services/activity.js';
+import { rcon, type RconResult } from '../services/rcon.js';
 import { getStripe, getStripePublishableKey, getStripeWebhookSecret, isStripeConfigured } from '../services/stripe.js';
 
 /**
@@ -218,29 +219,59 @@ shop.post('/webhook', async (c) =>
             [itemId]
         ))[0];
 
-        const logLines: string[] = [];
-        // Fix audit (H14): rconSend non rigetta mai, risolve {ok:false} su timeout/EMU
-        // giù/ERROR. Prima i try/catch erano irraggiungibili e l'ordine finiva
-        // 'delivered' senza aver erogato nulla. Ora delivered_at viene scritto SOLO
-        // se ogni erogazione ha ok=true; altrimenti log + 500 → Stripe ritenta.
-        let allOk = true;
-        const deliver = async (label: string, fn: () => Promise<{ ok: boolean; errorMessage?: string; response: string }>): Promise<void> =>
+        const alertStaff = (reason: string): void => void emitActivity({
+            type: 'economy.alert', actorId: userId || null, visibility: 'staff',
+            payload: { source: 'shop', reason, session: session.id, itemId }
+        });
+
+        // Ordine non consegnabile: un retry non lo aggiusta, quindi niente 500 (Stripe
+        // ritenterebbe per giorni). Resta "paid" senza delivered_at e lo staff è avvisato.
+        if(!item || !userId)
         {
+            await dbExecute('UPDATE cms_v3_shop_orders SET delivery_log = ? WHERE stripe_session_id = ?', ['ERR item/user mancante', session.id]);
+            alertStaff('undeliverable_order');
+            return c.json({ received: true, skipped: 'undeliverable' });
+        }
+
+        // Consegna idempotente PER PASSO (audit 2026-12). Prima un solo passo fallito
+        // (es. badge già posseduto) rispondeva 500 e ogni retry di Stripe ripeteva anche
+        // i passi già riusciti: 4 consegne dello stesso evento = 4 volte i crediti.
+        const steps = new Set(((await dbQuery<{ delivery_steps: string }>(
+            'SELECT delivery_steps FROM cms_v3_shop_orders WHERE stripe_session_id = ? LIMIT 1', [session.id]
+        ))[0]?.delivery_steps ?? '').split(',').filter(Boolean));
+
+        const logLines: string[] = [];
+        // Fix audit (H14): rconSend non rigetta mai, risolve {ok:false} su timeout/EMU giù.
+        let allOk = true;
+        const deliver = async (step: string, label: string, fn: () => Promise<RconResult>): Promise<void> =>
+        {
+            if(steps.has(step)) { logLines.push(label); return; }
+            // Esito ignoto a un giro precedente: resta in mano allo staff.
+            if(steps.has(`${step}?`)) { logLines.push(`VERIFICARE ${label}`); return; }
+
             const r = await fn();
-            if(r.ok) logLines.push(label);
-            else { allOk = false; logLines.push(`ERR ${label}: ${r.errorMessage ?? r.response.slice(0, 80)}`); }
+            // Timeout = l'EMU ha ricevuto il comando ma non ha risposto: potrebbe averlo
+            // eseguito. Ritentare rischia il doppio accredito, quindi si segnala.
+            const unknown = !r.ok && r.errorMessage === 'rcon_timeout';
+            if(!r.ok && !unknown) { allOk = false; logLines.push(`ERR ${label}: ${r.errorMessage ?? r.response.slice(0, 80)}`); return; }
+
+            steps.add(unknown ? `${step}?` : step);
+            await dbExecute('UPDATE cms_v3_shop_orders SET delivery_steps = ? WHERE stripe_session_id = ?', [[...steps].join(','), session.id]);
+            logLines.push(unknown ? `VERIFICARE ${label}` : label);
+            if(unknown) alertStaff(`unknown_outcome:${step}`);
         };
 
-        if(item && userId)
+        if(item.credits_amount > 0) await deliver('credits', `+${item.credits_amount} crediti`, () => rcon.giveCredits(userId, item.credits_amount));
+        if(item.diamonds_amount > 0) await deliver('diamonds', `+${item.diamonds_amount} diamanti`, () => rcon.giveDiamonds(userId, item.diamonds_amount));
+        const badge = item.badge_code;
+        if(badge) await deliver('badge', `+ badge ${badge}`, async () =>
         {
-            if(item.credits_amount > 0) await deliver(`+${item.credits_amount} crediti`, () => rcon.giveCredits(userId, item.credits_amount));
-            if(item.diamonds_amount > 0) await deliver(`+${item.diamonds_amount} diamanti`, () => rcon.giveDiamonds(userId, item.diamonds_amount));
-            const badge = item.badge_code;
-            if(badge) await deliver(`+ badge ${badge}`, () => rcon.giveBadge(userId, badge));
-            // Fix audit (H19): 'subscription' (HC 1 mese) veniva venduto ma mai consegnato.
-            if(item.category === 'subscription') await deliver('+ HC 30 giorni', () => rcon.modifySubscription(userId, 'HABBO_CLUB', 30 * 86400));
-        }
-        else { allOk = false; logLines.push('ERR item/user mancante'); }
+            // Già posseduto = obiettivo raggiunto: l'EMU risponderebbe errore a ogni tentativo.
+            const owned = await dbQuery('SELECT 1 FROM users_badges WHERE user_id = ? AND badge_code = ? LIMIT 1', [userId, badge]);
+            return owned.length ? { ok: true, response: 'already_owned' } : rcon.giveBadge(userId, badge);
+        });
+        // Fix audit (H19): 'subscription' (HC 1 mese) veniva venduto ma mai consegnato.
+        if(item.category === 'subscription') await deliver('hc', '+ HC 30 giorni', () => rcon.modifySubscription(userId, 'HABBO_CLUB', 30 * 86400));
 
         if(!allOk)
         {

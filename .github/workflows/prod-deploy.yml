@@ -949,8 +949,12 @@ jobs:
             echo "[deploy] sleep 30s preavviso ..."
             sleep 30
 
-            # Swap jar atomico (solo se c'e' un jar nuovo)
+            # Swap jar (solo se c'e' un jar nuovo), a emulatore SPENTO: Java carica le classi
+            # dal jar anche durante l'arresto. Sostituirlo prima faceva fallire lo spegnimento
+            # (NoClassDefFoundError) prima del salvataggio delle stanze.
             if [ "${EMU_JAR_OK}" = "true" ]; then
+              echo "[deploy] systemctl stop habbo-emu.service ..."
+              sudo systemctl stop habbo-emu.service
               JAR_DIR="${PROD_ROOT}/EMU/target"
               sudo mkdir -p "${JAR_DIR}.prev"
               if ls "${JAR_DIR}"/Habbo-*-jar-with-dependencies.jar >/dev/null 2>&1; then
@@ -1129,7 +1133,8 @@ jobs:
 
           # 1) Ripristina jar EMU
           if [ -f "${STAGE}/emu-target.tgz" ]; then
-            echo "[rollback] ripristino EMU jar ..."
+            echo "[rollback] ripristino EMU jar (a emulatore spento) ..."
+            sudo systemctl stop habbo-emu.service || true
             sudo tar -xzf "${STAGE}/emu-target.tgz" -C "${PROD_ROOT}/EMU/"
             sudo chown -R asteria:asteria "${PROD_ROOT}/EMU/target"
           fi
